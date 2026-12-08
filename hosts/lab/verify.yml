@@ -1903,18 +1903,25 @@
         label: "{{ item.name }}"
       tags: [llama_swap]
 
-    - name: No model overrides llama.cpp's memory autotuner
+    - name: No model sets ngl, and any tensor_split favours the 3090
       ansible.builtin.assert:
         that:
-          - item.tensor_split is not defined
           - item.ngl is not defined
+          - >-
+            item.tensor_split is not defined or (
+              item.gpus == 'all' and
+              (item.tensor_split | string).split(',') | length == 2 and
+              ((item.tensor_split | string).split(',')[0] | float) <
+              ((item.tensor_split | string).split(',')[1] | float))
         fail_msg: >-
-          {{ item.name }} sets tensor_split or ngl. Both disable llama.cpp's
-          --fit, which is what lets a model size itself to whatever VRAM is
-          actually free. `-ngl 99` aborts it outright: "n_gpu_layers already
-          set by user to 99, abort". Together they are what made a big model
-          OOM against the always-on 3060 model. --fit also measured FASTER
-          than a hand-tuned split. Leave both unset.
+          {{ item.name }} sets ngl, or a tensor_split that is not "small,large"
+          on gpus: all. `-ngl 99` aborts llama.cpp's --fit outright
+          ("n_gpu_layers already set by user to 99, abort") and is what made a
+          big model OOM against the always-on 3060 model. tensor_split is
+          allowed because a 3090-heavy split measured faster than --fit AND
+          leaves Gemma room on the 3060 (vars.yml, 2026-12-08) -- but index 0
+          is the 3060, so the first number must be the smaller one. A split
+          must be re-checked loading with Gemma resident before it lands.
       loop: "{{ llama_models }}"
       loop_control:
         label: "{{ item.name }}"

@@ -148,15 +148,33 @@ llama_swap_ttl_default: 900
 # Spanning both cards nearly doubles generation because no expert weights cross
 # PCIe to system RAM.
 #
-# No tensor_split is set on purpose. llama.cpp's --fit (on by default) reads
-# free VRAM at load time and splits to match, which a static ratio cannot do:
-# with the resident Gemma holding 8.3GB of the 3060, --fit put 2.5GB there and
-# 23GB on the 3090 and ran at 159 tok/s -- FASTER than the hand-tuned 12,24
-# split managed with the 3060 empty (150 tok/s).
+# -sm layer is pipelined, not parallel, so the 3060 is the slow link in the
+# chain: the less of a model it holds, the faster generation runs. Placement
+# is tuned for SPEED, not to leave the 3090 free -- if a swapping-lane model
+# is running, nothing is training.
 #
-# That is the counter-intuitive part worth remembering: -sm layer is pipelined,
-# not parallel, so the 3060 is the slow link in the chain. Pushing MORE onto the
-# small card costs generation speed. Leave the split to --fit.
+# --fit (on by default) splits by free VRAM, which puts ~9GB on an empty 3060
+# and leaves Gemma only ~1.5GB of the card if it loads afterwards. A
+# tensor_split weighted to the 3090 is faster AND leaves Gemma room. Measured
+# 2026-12-08 with scripts/bench_split.sh, 200 tokens, generation tok/s:
+#
+#   model          split   3060 empty      Gemma resident    VRAM (3060+3090)
+#   laguna         fit     159             162               9.3 + 17.5 GB
+#   laguna         1,9     173             170               3.8 + 23.0 GB
+#   laguna         1,14    175             173               2.0 + 23.9 GB
+#   qwen3.8-27b    fit      24.7            25.0             7.7 + 16.4 GB
+#   qwen3.8-27b    1,9      28.7            28.4             3.0 + 21.1 GB
+#   qwen3-coder    fit     136              99              10.0 + 18.3 GB
+#   qwen3-coder    1,6     148             LOAD FAILS        4.5 + 23.8 GB
+#
+# 1,9 rather than 1,14: two tok/s is not worth running the 3090 at 23.9 of
+# 24.5GB. Both 1,9 splits were checked loading with Gemma resident and with
+# Gemma requested afterwards.
+#
+# qwen3-coder keeps --fit: at 25GB of weights no fixed ratio fits both with
+# and without Gemma, and --fit's CPU spill is what lets it load at all when
+# Gemma is up. qwen3-coder-next is past the 36GB pool either way; --fit owns
+# its RAM offload.
 #
 # n_cpu_moe keeps the MoE weights of the first N layers on the CPU. It is the
 # VRAM/throughput dial when a model does NOT fit in the 36GB combined pool;
@@ -174,6 +192,7 @@ llama_models:
     # is wrong. Published size 20.3GB matches the local 20,274,300,032 bytes.
     hf_repo: poolside/Laguna-XS-2.1-GGUF
     gpus: all              # both cards; 19GB of weights fit with room for KV
+    tensor_split: "1,9"    # speed: keep the slow 3060's share small (see above)
     ctx: 65536
     threads: 16
     args: "--jinja -fa on --swa-full --cache-type-k q8_0 --cache-type-v q8_0"
@@ -200,7 +219,8 @@ llama_models:
     args: "--jinja -fa on --cache-type-k q8_0 --cache-type-v q8_0"
 
   # Candidates to replace qwen3-coder, added 2026-11-24 ahead of a demo.
-  # NOT YET MEASURED -- benchmark both against qwen3-coder with
+  # Speed measured for placement only (above); quality NOT yet compared --
+  # benchmark both against qwen3-coder with
   # scripts/bench_swap.sh on an idle box, record the numbers here, and drop
   # whichever loses.
 
@@ -211,6 +231,7 @@ llama_models:
     file: Qwen3.8-27B-UD-Q6_K.gguf
     hf_repo: unsloth/Qwen3.8-27B-GGUF
     gpus: all
+    tensor_split: "1,9"    # 28.7 vs 24.7 tok/s on --fit (see above)
     ctx: 65536
     threads: 16
     args: "--jinja -fa on --cache-type-k q8_0 --cache-type-v q8_0"

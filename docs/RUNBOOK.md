@@ -143,20 +143,24 @@ Models are declared in **`hosts/lab/vars.yml`** under `llama_models` — not in 
 
 > ⚠️ That agreement is *manufactured*, not natural. Left alone, CUDA orders devices fastest-first and calls the **3090** index 0 — the exact reverse. The role passes `-e CUDA_DEVICE_ORDER=PCI_BUS_ID` into each container to force PCI order. Remove that env var and every `tensor_split` silently inverts, quietly loading the big half of a model onto the small card. The `CUDA_DEVICE_ORDER` in the systemd unit does **not** cover this: it applies to the llama-swap process, and the model runs in a container with its own environment.
 
-### Let llama.cpp size the model — do not hand-tune it
+### Placement: keep the 3060's share small
 
-**Set neither `tensor_split` nor `ngl`.** `verify.yml` fails the run if you do. llama.cpp's `--fit` (on by default) reads *free* VRAM at load time and sizes the model to match, which a static config cannot do — it cannot know what else is already resident.
+`-sm layer` is pipelined, not parallel, so the 3060 is the slow link in the chain. The less of a model it holds, the faster generation runs. The swapping-lane models are tuned for speed. If one of them is running, nothing is training.
 
-This is not a small effect, and it is not what intuition predicts:
+**Never set `ngl`.** `tensor_split` is allowed only on `gpus: all` with the 3090 taking the larger share, and `verify.yml` enforces both rules. Leaving `tensor_split` unset hands placement to llama.cpp's `--fit`, which splits by *free* VRAM. On an empty 3060 that puts ~9 GB on the slow card and leaves Gemma ~1.5 GB if it loads afterwards.
 
-| Placement | VRAM | Prompt | Generation |
-|---|---|---|---|
-| `--fit`, resident model holding the 3060 | 2.5 GB + 23 GB | 443 tok/s | **160 tok/s** |
-| hand-tuned `tensor_split: "12,24"`, 3060 empty | 8.7 GB + 18 GB | 409 tok/s | 150 tok/s |
-| `device=1` (3090 only) + `n_cpu_moe: 20` | 16.6 GB | 136 tok/s | 83 tok/s |
-| `device=0` (3060 only), 16k ctx | 10.8 GB | 65 tok/s | 60 tok/s |
+Measured 2026-12-08 with `scripts/bench_split.sh`, generation tok/s:
 
-The autotuner beat the hand-tuned split *while sharing a card with another model*. `-sm layer` is pipelined, not parallel, so the 3060 is the slow link in the chain — pushing **more** onto the small card costs generation speed rather than buying anything.
+| Model | Split | 3060 empty | Gemma resident | VRAM (3060 + 3090) |
+|---|---|---|---|---|
+| laguna | `--fit` | 159 | 162 | 9.3 + 17.5 GB |
+| laguna | `1,9` | **173** | **170** | 3.8 + 23.0 GB |
+| qwen3.8-27b | `--fit` | 24.7 | 25.0 | 7.7 + 16.4 GB |
+| qwen3.8-27b | `1,9` | **28.7** | **28.4** | 3.0 + 21.1 GB |
+| qwen3-coder | `--fit` | 136 | 99 | 10.0 + 18.3 GB |
+| qwen3-coder | `1,6` | 148 | **fails to load** | 4.5 + 23.8 GB |
+
+qwen3-coder stays on `--fit`: at 25 GB of weights no fixed ratio fits both with and without Gemma, and `--fit`'s CPU spill is what lets it load when Gemma is up. Before adding a split to any model, check that it loads with Gemma resident, that Gemma loads after it, and that Gemma can still take an image.
 
 > ⚠️ `-ngl 99` silently defeats all of this. llama.cpp says so plainly and then fails to load: `common_fit_params: failed to fit params to free device memory: n_gpu_layers already set by user to 99, abort`. That is why `ngl` is opt-in in the template rather than defaulted.
 

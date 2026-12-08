@@ -247,9 +247,10 @@ GPU numbering is fixed throughout this repository:
 | `device=1` | RTX 3090 | 24 GB |
 | `all` | Both cards | 36 GB combined |
 
-Do not add `tensor_split` or `ngl` without a measured reason. Leaving both
-unset lets llama.cpp fit the model to the VRAM that is actually free when it
-starts. The verification playbook currently enforces this policy.
+Never set `ngl`. Leave `tensor_split` unset unless a benchmark
+(`scripts/bench_split.sh`) shows a 3090-heavy split beating llama.cpp's
+`--fit` and still loading with Gemma resident on the 3060. Laguna and
+qwen3.8-27b run `1,9` for speed. The verification playbook enforces both.
 
 After adding or changing a model:
 
