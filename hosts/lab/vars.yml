@@ -164,17 +164,28 @@ llama_swap_ttl_default: 900
 #   laguna         1,14    175             173               2.0 + 23.9 GB
 #   qwen3.8-27b    fit      24.7            25.0             7.7 + 16.4 GB
 #   qwen3.8-27b    1,9      28.7            28.4             3.0 + 21.1 GB
-#   qwen3-coder    fit     136              99              10.0 + 18.3 GB
-#   qwen3-coder    1,6     148             LOAD FAILS        4.5 + 23.8 GB
+#
+# The two 35B-A3B coders below were measured the same way with a coding prompt
+# and 500 tokens, MTP speculative decoding on (draft acceptance depends on the
+# content, so a prose prompt undersells it):
+#
+#   qwen3.6-35b    1,9     220             220               3.3 + 21.4 GB
+#   ornith-1.5-35b 1,9     199             199               3.4 + 22.0 GB
+#   (laguna 1,9 on the same prompt: 166 / 164)
+#
+# Their Q6_K builds (~29GB) were 172 and 153 with the 3060 empty but could not
+# sit on the GPUs beside Gemma: with Gemma resident --fit spilled to the CPU
+# and they fell to 87 and 80. Q4_K_M is what keeps the 3060 share small.
 #
 # 1,9 rather than 1,14: two tok/s is not worth running the 3090 at 23.9 of
 # 24.5GB. Both 1,9 splits were checked loading with Gemma resident and with
 # Gemma requested afterwards.
 #
-# qwen3-coder keeps --fit: at 25GB of weights no fixed ratio fits both with
-# and without Gemma, and --fit's CPU spill is what lets it load at all when
-# Gemma is up. qwen3-coder-next is past the 36GB pool either way; --fit owns
-# its RAM offload.
+# A model whose weights cannot leave ~4GB of the 3060 free (anything much past
+# ~25GB) gets no tensor_split: no fixed ratio fits both with and without Gemma,
+# and --fit's CPU spill is what lets it load at all when Gemma is up.
+# qwen3-coder-next is past the 36GB pool either way; --fit owns its RAM
+# offload.
 #
 # n_cpu_moe keeps the MoE weights of the first N layers on the CPU. It is the
 # VRAM/throughput dial when a model does NOT fit in the 36GB combined pool;
@@ -199,30 +210,42 @@ llama_models:
     # No n_cpu_moe: the combined 36GB pool holds the whole model, and dropping
     # the CPU offload is where the 83 -> 150 tok/s came from.
 
-  # Coding / agent-harness model. Qwen3-Coder-30B-A3B is a Mixture-of-Experts
-  # with only ~3B parameters active per token, so it generates far faster than
-  # a dense 32B while scoring in the same class -- the right shape for this
-  # hardware. Q6_K is effectively lossless against Q8 and still leaves ~11GB of
-  # the 36GB pool for KV cache.
+  # --- coding candidates, 35B MoE, 3B active -------------------------------
+  # Added 2026-12-08 to replace qwen3-coder (Qwen3-Coder-30B-A3B, ~52%
+  # SWE-bench Verified, 136 tok/s). Both are vendor-reported well ahead of it
+  # and of Laguna (70.9): Qwen3.6 73.4, Ornith 79 (one source, unverified).
+  # Both reason before answering. Keep whichever wins on real work.
   #
-  # Measured (200 tokens, with Gemma resident on the 3060): 160 tok/s prompt,
-  # 104 tok/s generation. Slower than Laguna's 163 because Q6_K moves more
-  # bytes per token than Laguna's Q4_K_M, which is the trade for the quality.
-  - name: qwen3-coder
-    file: Qwen3-Coder-30B-A3B-Instruct-Q6_K.gguf
-    hf_repo: Qwen/Qwen3-Coder-30B-A3B-Instruct-GGUF
+  # MTP speculative decoding is what makes them fast: the model drafts ~3
+  # tokens ahead with its own multi-token-prediction head and verifies them in
+  # one pass. It needs no separate draft model for Qwen3.6 -- the head is in
+  # this unsloth MTP build -- and costs ~1GB of VRAM. Measured with Gemma
+  # resident, both checked for Gemma loading after them, Gemma taking an image,
+  # and a well-formed tool call.
+  - name: qwen3.6-35b
+    file: Qwen3.6-35B-A3B-MTP-UD-Q4_K_M.gguf   # renamed: upstream file lacks "MTP"
+    hf_repo: unsloth/Qwen3.6-35B-A3B-MTP-GGUF   # upstream: Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
     gpus: all
+    tensor_split: "1,9"    # 220 tok/s with MTP (see above)
     ctx: 65536
     threads: 16
-    # --jinja is required, not cosmetic: tool calling in a coding harness needs
-    # the model's real chat template.
-    args: "--jinja -fa on --cache-type-k q8_0 --cache-type-v q8_0"
+    args: "--jinja -fa on --cache-type-k q8_0 --cache-type-v q8_0 --spec-type draft-mtp"
 
-  # Candidates to replace qwen3-coder, added 2026-11-24 ahead of a demo.
-  # Speed measured for placement only (above); quality NOT yet compared --
-  # benchmark both against qwen3-coder with
-  # scripts/bench_swap.sh on an idle box, record the numbers here, and drop
-  # whichever loses.
+  - name: ornith-1.5-35b
+    file: Ornith-1.5-35B-Q4_K_M.gguf
+    hf_repo: ornith-ai/Ornith-1.5-35B-A3B-GGUF
+    gpus: all
+    tensor_split: "1,9"    # 199 tok/s with MTP (see above)
+    ctx: 65536
+    threads: 16
+    # The MTP head ships separately: mtp-Ornith-1.5-35B-A3B-Q8_0.gguf from
+    # AtomicChat/Ornith-1.5-35B-A3B-GGUF (the official repo has none). 80%
+    # draft acceptance on code with the official Q4_K_M weights.
+    args: "--jinja -fa on --cache-type-k q8_0 --cache-type-v q8_0 -md /models/mtp-Ornith-1.5-35B-A3B-Q8_0.gguf --spec-type draft-mtp"
+
+  # Earlier candidates, added 2026-11-24 ahead of a demo. qwen3-coder, which
+  # they were meant to replace, is gone; quality not yet compared against the
+  # 35B-A3B coders above.
 
   # Dense 27B (Aug 2026). Q6_K is 21GB, so it fits the 36GB pool with room for
   # KV. Dense means every weight is read per token: expect it to generate

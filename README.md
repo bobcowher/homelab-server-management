@@ -157,7 +157,7 @@ file does not add it to the server: declare the model under `llama_models` in
 prints GPU memory use plus prompt and generation throughput:
 
 ```bash
-bash scripts/bench_swap.sh qwen3-coder
+bash scripts/bench_swap.sh qwen3.6-35b
 ```
 
 This is the normal benchmark to use when comparing models as clients actually
@@ -266,23 +266,25 @@ models unload after 900 seconds by default.
 
 | Name | Use | Placement | Measured generation |
 |---|---|---|---:|
-| `laguna-xs-2.1` | General chat (Q4_K_M) | Both cards | 163 tok/s |
-| `qwen3-coder` | Coding and tool calls (Qwen3-Coder-30B-A3B, Q6_K) | Both cards | 104 tok/s |
-| `qwen3.8-27b` | Coding candidate (dense 27B, Q6_K, 21 GB) | Both cards | not yet measured |
+| `laguna-xs-2.1` | General chat and coding (Q4_K_M) | Both cards, `1,9` | 170 tok/s |
+| `qwen3.6-35b` | Coding candidate (35B MoE, 3B active, Q4_K_M, MTP) | Both cards, `1,9` | 220 tok/s |
+| `ornith-1.5-35b` | Coding candidate (35B MoE, 3B active, Q4_K_M, MTP) | Both cards, `1,9` | 199 tok/s |
+| `qwen3.8-27b` | Coding candidate (dense 27B, Q6_K, 21 GB) | Both cards, `1,9` | 28 tok/s |
 | `qwen3-coder-next` | Coding candidate (80B MoE, 3B active, Q4_K_M, 48 GB) | Both cards plus system RAM | not yet measured |
 | `gemma-4-12b` | Text, images, and audio; always loaded | 3060 only | 41 tok/s |
 
 All but Gemma share one swapping slot: requesting one unloads whichever of
 the others is loaded. Gemma stays loaded on the 3060 and is never unloaded.
 
-`qwen3.8-27b` and `qwen3-coder-next` were added on 2026-11-24 as possible
-replacements for `qwen3-coder`. Benchmark all three on an idle box, record the
-numbers in `hosts/lab/vars.yml`, and remove whichever loses:
+The coding candidates replace `qwen3-coder`, removed on 2026-12-08. Their
+speeds were measured with Gemma resident, using a coding prompt and MTP
+speculative decoding; the numbers and method are in `hosts/lab/vars.yml`.
+Which one stays is a quality call on real work, not a benchmark:
 
 ```bash
-bash scripts/bench_swap.sh qwen3.8-27b
-bash scripts/bench_swap.sh qwen3-coder-next
-bash scripts/bench_swap.sh qwen3-coder
+BENCH_TOKENS=500 BENCH_PROMPT="<a coding task>" \
+  bash scripts/bench_split.sh Qwen3.6-35B-A3B-MTP-UD-Q4_K_M.gguf 1,9 \
+  --jinja -fa on --cache-type-k q8_0 --cache-type-v q8_0 --spec-type draft-mtp
 ```
 
 `qwen3-coder-next` is larger than the 36 GB of combined VRAM. llama.cpp's

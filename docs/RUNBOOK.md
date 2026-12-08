@@ -157,10 +157,10 @@ Measured 2026-12-08 with `scripts/bench_split.sh`, generation tok/s:
 | laguna | `1,9` | **173** | **170** | 3.8 + 23.0 GB |
 | qwen3.8-27b | `--fit` | 24.7 | 25.0 | 7.7 + 16.4 GB |
 | qwen3.8-27b | `1,9` | **28.7** | **28.4** | 3.0 + 21.1 GB |
-| qwen3-coder | `--fit` | 136 | 99 | 10.0 + 18.3 GB |
-| qwen3-coder | `1,6` | 148 | **fails to load** | 4.5 + 23.8 GB |
+| qwen3-coder (removed) | `--fit` | 136 | 99 | 10.0 + 18.3 GB |
+| qwen3-coder (removed) | `1,6` | 148 | **fails to load** | 4.5 + 23.8 GB |
 
-qwen3-coder stays on `--fit`: at 25 GB of weights no fixed ratio fits both with and without Gemma, and `--fit`'s CPU spill is what lets it load when Gemma is up. Before adding a split to any model, check that it loads with Gemma resident, that Gemma loads after it, and that Gemma can still take an image.
+A model past ~25 GB of weights gets no split: no fixed ratio fits both with and without Gemma, and `--fit`'s CPU spill is what lets it load when Gemma is up. That is why the 35B-A3B coders run Q4_K_M, not Q6_K. At Q6_K they fell from 172 to 87 tok/s with Gemma resident. Before adding a split to any model, check that it loads with Gemma resident, that Gemma loads after it, and that Gemma can still take an image.
 
 > ⚠️ `-ngl 99` silently defeats all of this. llama.cpp says so plainly and then fails to load: `common_fit_params: failed to fit params to free device memory: n_gpu_layers already set by user to 99, abort`. That is why `ngl` is opt-in in the template rather than defaulted.
 
@@ -168,15 +168,19 @@ It also degrades gracefully in the case that matters. With a training job holdin
 
 ### The current catalog, measured
 
-Same prompt, 200 generated tokens, with Gemma resident on the 3060. Reproduce with `scripts/bench_swap.sh <model>` on the host:
+Gemma resident on the 3060, measured 2026-12-08 with `scripts/bench_split.sh`. The coders were measured on a coding prompt, 500 tokens, because MTP draft acceptance depends on the content:
 
-| Model | Lane | Prompt | Generation | Notes |
-|---|---|---|---|---|
-| `laguna-xs-2.1` | swapping | 443 tok/s | **163 tok/s** | Q4_K_M, general |
-| `qwen3-coder` | swapping | 160 tok/s | **104 tok/s** | Q6_K, coding + tool calls |
-| `gemma-4-12b` | resident | 214 tok/s | **41 tok/s** | 3060 only, text+image+audio |
+| Model | Lane | Generation | Notes |
+|---|---|---|---|
+| `qwen3.6-35b` | swapping | **220 tok/s** | Q4_K_M, MTP, coding candidate |
+| `ornith-1.5-35b` | swapping | **199 tok/s** | Q4_K_M, MTP, coding candidate |
+| `laguna-xs-2.1` | swapping | **164 tok/s** | Q4_K_M, general + coding |
+| `qwen3.8-27b` | swapping | **28 tok/s** | dense Q6_K, coding candidate |
+| `gemma-4-12b` | resident | **41 tok/s** | 3060 only, text+image+audio |
 
-Laguna and Qwen both reason before answering, and so does Gemma — a short `max_tokens` can be consumed entirely by `reasoning_content`, returning an empty `content` that looks like a failure but is not. Raise `max_tokens` or cap thinking with `--reasoning-budget`.
+Prompt processing on the 35B-A3B coders is about half Laguna's (250 vs 530 tok/s on a cold prompt). On long agent contexts that narrows their lead.
+
+All of these models reason before answering, and so does Gemma — a short `max_tokens` can be consumed entirely by `reasoning_content`, returning an empty `content` that looks like a failure but is not. Raise `max_tokens` or cap thinking with `--reasoning-budget`.
 
 ### Two lanes: swapping and resident
 
@@ -273,7 +277,7 @@ curl -s http://lab.local:8080/v1/models | jq '.data[].id'
 # a real completion
 curl -s http://lab.local:8080/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"qwen3-coder","messages":[{"role":"user","content":"hi"}]}' \
+  -d '{"model":"qwen3.6-35b","messages":[{"role":"user","content":"hi"}]}' \
   | jq -r '.choices[0].message.content'
 ```
 

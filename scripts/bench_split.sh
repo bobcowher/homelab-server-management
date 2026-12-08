@@ -9,17 +9,24 @@
 #
 # Prints VRAM per card after load and prompt/generation tok/s for 3 runs of
 # the same prompt bench_swap.sh uses, 200 tokens, temperature 0.
+#
+# BENCH_PROMPT and BENCH_TOKENS override the prompt and length. Use a coding
+# prompt for coding models with speculative decoding (--spec-type draft-mtp):
+# draft acceptance depends on the content, so a prose prompt undersells it.
 set -uo pipefail
 FILE="$1"; SPLIT="$2"; shift 2
 PORT=18080
 NAME=bench-split
 IMAGE=ghcr.io/ggml-org/llama.cpp:server-cuda
-P="Write a detailed technical explanation of how reinforcement learning differs from behavior cloning."
+P="${BENCH_PROMPT:-Write a detailed technical explanation of how reinforcement learning differs from behavior cloning.}"
+N="${BENCH_TOKENS:-200}"
 
 TS=()
 [[ "$SPLIT" != fit ]] && TS=(-ts "$SPLIT")
 
 docker rm -f "$NAME" >/dev/null 2>&1
+# --rm removal is asynchronous; wait until the name is free again.
+for _ in $(seq 1 30); do docker inspect "$NAME" >/dev/null 2>&1 || break; sleep 1; done
 docker run -d --rm --name "$NAME" --network host --gpus '"all"' \
   -e CUDA_DEVICE_ORDER=PCI_BUS_ID -v /data/models:/models "$IMAGE" \
   -m "/models/$FILE" --host 127.0.0.1 --port "$PORT" "${TS[@]}" \
@@ -36,12 +43,13 @@ done
 VRAM=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | paste -sd+)
 for i in 1 2 3; do
   curl -s -m 600 "localhost:$PORT/v1/chat/completions" -H 'Content-Type: application/json' \
-    -d "{\"messages\":[{\"role\":\"user\",\"content\":\"$P\"}],\"max_tokens\":200,\"temperature\":0}" \
+    -d "{\"messages\":[{\"role\":\"user\",\"content\":\"$P\"}],\"max_tokens\":$N,\"temperature\":0}" \
     | python3 -c '
 import json,sys
 t=json.load(sys.stdin).get("timings",{})
-print("%.1f %.1f" % (t.get("prompt_per_second",0), t.get("predicted_per_second",0)))'
+a="%d/%d" % (t["draft_n_accepted"], t["draft_n"]) if t.get("draft_n") else "-"
+print("%.1f %.1f %s" % (t.get("prompt_per_second",0), t.get("predicted_per_second",0), a))' 2>/dev/null || echo "ERR ERR ERR"
 done | awk -v f="$FILE" -v s="$SPLIT" -v v="$VRAM" \
-  '{p[NR]=$1; g[NR]=$2} END {printf "| %s | %s | %s MiB | pp %s/%s/%s | tg %s/%s/%s |\n", f, s, v, p[1],p[2],p[3], g[1],g[2],g[3]}'
+  '{p[NR]=$1; g[NR]=$2; d[NR]=$3} END {printf "| %s | %s | %s MiB | pp %s/%s/%s | tg %s/%s/%s | draft %s %s %s |\n", f, s, v, p[1],p[2],p[3], g[1],g[2],g[3], d[1],d[2],d[3]}'
 
 docker stop "$NAME" >/dev/null
