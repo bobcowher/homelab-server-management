@@ -25,14 +25,15 @@ for convenience; if the two ever disagree, this one is right.
 5. [Web search](#web-search)
 6. [bobgpt](#bobgpt)
 7. [SonarQube](#sonarqube)
-8. [Routine changes](#routine-changes)
-9. [Overnight power saving](#overnight-power-saving)
-10. [GPU power and heat](#gpu-power-and-heat)
-11. [Upgrades and holds](#upgrades-and-holds)
-12. [When it breaks](#when-it-breaks)
-13. [Sensors and memory faults](#sensors-and-memory-faults)
-14. [Handle with care](#handle-with-care)
-15. [Known gaps](#known-gaps)
+8. [marty station](#marty-station)
+9. [Routine changes](#routine-changes)
+10. [Overnight power saving](#overnight-power-saving)
+11. [GPU power and heat](#gpu-power-and-heat)
+12. [Upgrades and holds](#upgrades-and-holds)
+13. [When it breaks](#when-it-breaks)
+14. [Sensors and memory faults](#sensors-and-memory-faults)
+15. [Handle with care](#handle-with-care)
+16. [Known gaps](#known-gaps)
 
 ---
 
@@ -65,7 +66,7 @@ ansible-playbook -i inventory/hosts.yml hosts/lab/main.yml   --tags webstack
 ansible-playbook -i inventory/hosts.yml hosts/lab/verify.yml --tags webstack
 ```
 
-Tags: `base users storage nvidia docker firewall conda tools llama_swap webstack beekeeper`
+Tags: `base users diagnostics storage nvidia docker firewall conda tools llama_swap webstack beekeeper bobgpt sonarqube mumble station power backup`
 
 ### Syntax check, no host needed
 
@@ -98,7 +99,7 @@ Roles are a shared library at the top level; `hosts/lab/` composes them for this
 
 ## What runs where
 
-Only four things are reachable from the LAN. Everything containerized binds loopback and is reached through Caddy.
+Only native services and Caddy are reachable from the LAN, each by its own ufw rule. Everything containerized binds loopback and is reached through Caddy.
 
 | Service | Bind | Reach it at | Managed by |
 |---|---|---|---|
@@ -106,6 +107,10 @@ Only four things are reachable from the LAN. Everything containerized binds loop
 | Caddy | **LAN** `:80` | `http://lab.local/` | `webstack` |
 | llama-swap | **LAN** `:8080` | `http://lab.local:8080/` | `llama-swap.service` |
 | Beekeeper | **LAN** `:5000` | `http://lab.local:5000/` | `beekeeper.service` |
+| bobgpt | **LAN** `:8100` | `http://lab.local:8100/` | `bobgpt.service` (not at boot) |
+| SonarQube | **LAN** `:9000` | `http://lab.local:9000/` | `sonarqube.service` |
+| marty station | **LAN** `:8090` | `http://lab.local:8090/` | `marty-station.service` |
+| Mumble | **LAN** `:64738` tcp+udp | `lab.local:64738` | `mumble-server.service` |
 | Open WebUI | local `127.0.0.1:3000` | `http://lab.local/` | `webstack` |
 | File Browser | local `127.0.0.1:8081` | `http://lab.local/files/` | `webstack` |
 | node-exporter | local `127.0.0.1:9100` | local scrape only | `webstack` |
@@ -721,6 +726,90 @@ sessions — and SonarQube was not among them.
 
 ---
 
+## marty station
+
+The demo-recording station from **`github.com/bobcowher/marty-v1`**: the HUD
+and calibration page, the DATASET panel, the recorder, and (on `v2`) the RUN
+tab. It is a ZMQ client of the marty arm, which it finds as `marty.local`.
+The code and its dependencies are owned in that repository. This one owns the
+user, the first clone, the first environment build, the unit, the firewall
+rule, and write access to the dataset. The split is the same as bobgpt's.
+
+| | |
+|---|---|
+| Page | `http://lab.local:8090/` |
+| Unit | `marty-station.service`, enabled at boot, `Restart=always` |
+| Runs as | `station` (UID 2004), groups `ml` and `input` |
+| Checkout | `/opt/marty-station/src`, owned by `robertcowher`, bootstrapped on `v2` |
+| Environment | `/opt/marty-station/env`, a venv on the conda Python in `/opt/marty-station/python` |
+| Dataset | `/data/datasets/marty-v1`, **the master copy** since 2026-12-13 |
+
+```bash
+systemctl status marty-station
+journalctl -u marty-station -f          # "Connected to marty.local" / "Waiting for marty.local"
+curl -s http://lab.local:8090/api/state | jq .clients
+```
+
+It starts in any order: with marty off it logs `Waiting for marty.local` and
+keeps polling. Leaving it running is safe because an idle station sends marty
+nothing, so it never holds the arm. A pad plugged into lab is picked up through
+`/dev/input`. With no pad, the page still works and says there is no station
+pad.
+
+### Redeploying from marty-v1
+
+Ansible clones once (`update: false`) and installs dependencies only if the
+station's imports do not resolve, so a deploy is never undone by an apply. A
+deploy is three steps as `robertcowher`, none of which needs anything from
+this repository:
+
+```bash
+ssh lab 'cd /opt/marty-station/src && git fetch -q origin && git checkout -q <branch> \
+  && git pull -q --ff-only origin <branch> \
+  && /opt/marty-station/env/bin/pip install -q -e ".[station]" \
+  && sudo systemctl restart marty-station'
+```
+
+What the unit fixes is the command line: `python -m station --robot
+marty.local --port 8090 --root /data/datasets/marty-v1`. The repository's
+`station.sh` activates a conda env from the desktop's home, so it cannot be
+the entrypoint here. A new flag the station needs on lab is a change to
+`roles/station/templates/marty-station.service.j2`. Everything inside the
+station is not.
+
+> ⚠️ **Install with the venv's own `pip`, as above.** The venv is there so that
+> `pip` run as `robertcowher` cannot count a package in
+> `~robertcowher/.local` as already installed. The service runs with
+> `ProtectHome=true` and cannot see that directory. This happened on the first
+> install: flask's `click` was skipped that way and the station died on import.
+
+### The dataset is master here now
+
+Demos recorded at this station land in `/data/datasets/marty-v1`, which the
+nightly restic backup covers. Before 2026-12-13 this directory was a mirror of
+the desktop's copy, pushed by marty-v1-data's `scripts/sync_data.sh`. The two
+copies were identical (137 shards) when lab took over.
+
+> ⚠️ **Do not run `sync_data.sh` from the desktop any more.** It makes lab
+> match the desktop, offers to delete every shard the desktop lacks, and
+> overwrites `phrases.json`, so it would delete demos recorded here. Anything
+> still recorded on the desktop has to be copied up without `--delete`.
+
+The tree is `robertcowher:ml`, setgid, with a default ACL granting group
+`ml` write. The station writes shards and renames task folders, and
+`robertcowher` can still edit or delete anything by hand. A hand `mkdir` in
+there comes out sticky on this kernel (see the bobgpt notes), which stops the
+other user deleting in it. `verify.yml` fails on a sticky directory, and
+`chmod 2775` fixes it.
+
+### Overnight
+
+An open station page holds an event stream connected, and the idle check
+counts that as use, the same way it counts a Mumble client. A browser tab left
+open on the station overnight therefore keeps lab up.
+
+---
+
 ## Routine changes
 
 ### Add a command-line tool
@@ -830,6 +919,9 @@ a dry-run you invoke by hand always reports at least one reason to stay up.
 | Beekeeper training | now |
 | Processes holding a CUDA context | now |
 | Login sessions, via `loginctl` | now |
+| bobgpt inference requests | last hour |
+| Mumble clients connected | now |
+| Browsers connected to the marty station | now |
 | `/run/lab-no-suspend` | — |
 
 Any single one cancels the shutdown, and anything the script cannot determine

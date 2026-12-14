@@ -1,0 +1,9 @@
+---
+# Only on a unit or bootstrap change. The station holds no state across a
+# restart that matters -- an unsaved demo in review is the one thing lost, and
+# an apply that changes the unit is not something to run mid-demo.
+- name: Restart marty-station
+  ansible.builtin.systemd_service:
+    name: marty-station.service
+    state: restarted
+    daemon_reload: true

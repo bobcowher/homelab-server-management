@@ -1,0 +1,40 @@
+# Managed by Ansible. See roles/station/tasks/main.yml.
+[Unit]
+Description=marty-v1 station: HUD, demo recorder and pad driver for the marty arm
+Documentation=https://github.com/bobcowher/marty-v1
+# It waits for marty on its own and says so in the journal, so marty being off
+# is not a reason to fail. The network is, because marty is found by mDNS.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ station_user }}
+# ml writes the dataset and reads the checkout. input lets pygame open a pad
+# plugged into lab; with none, the station runs and says "no station pad".
+Group=ml
+SupplementaryGroups=input
+WorkingDirectory={{ station_root }}/src
+Environment=PYTHONUNBUFFERED=1
+
+# The repo's station.sh activates a conda env from the desktop's home, so it
+# cannot be the entrypoint here. This is the same command it runs, with lab's
+# paths. Code and dependencies are the checkout's; only these flags are ours.
+ExecStart={{ station_root }}/env/bin/python -m station --robot {{ station_robot }} --port {{ station_port }} --root {{ station_dataset }}
+
+# Like marty's own units. A crash mid-session should come back on its own: the
+# person at the station is driving a robot, not watching systemctl.
+Restart=always
+RestartSec=5
+
+# The station writes only demo shards. ProtectSystem=strict makes everything
+# else read-only, including its own code and environment.
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths={{ station_dataset }}
+NoNewPrivileges=true
+# NOT PrivateDevices: that hides /dev/input, and the pad lives there.
+
+[Install]
+WantedBy=multi-user.target

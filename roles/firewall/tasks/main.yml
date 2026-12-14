@@ -27,6 +27,9 @@
     # use this one port -- which is why the Caddy entry is a redirect rather
     # than a proxy.
     - "{{ sonarqube_port }}"
+    # The marty-v1 station's page. marty itself is never a server here: the
+    # station connects OUT to marty's ZMQ ports, which needs no rule.
+    - "{{ station_port }}"
 
 # Mumble needs both protocols: TCP carries the TLS control channel and UDP the
 # voice. With only TCP open, clients still connect -- voice falls back to being

@@ -31,6 +31,11 @@ lab_users:
   - name: files
     shell: /usr/sbin/nologin
     groups: []
+  # The marty-v1 station (roles/station). ml for the dataset it writes; input
+  # so a gamepad plugged into lab reaches pygame through /dev/input.
+  - name: station
+    shell: /usr/sbin/nologin
+    groups: [ml, input]
 
 nvidia_driver_branch: 595-server
 
@@ -403,6 +408,12 @@ power_bobgpt_unit: "bobgpt.service"
 # signal.
 power_mumble_port: "{{ mumble_port }}"
 
+# The station's page port, checked the same way. A browser holding the page
+# open keeps its event stream connected, and recording a demo barely moves CPU,
+# so without this the box could power off under someone at the station. The
+# cost is that a tab left open overnight keeps lab up. Empty disables it.
+power_station_port: "{{ station_port }}"
+
 # --- GPU power limits --------------------------------------------------------
 #
 # Applied at boot by roles/nvidia (gpu-power-limit.service), because power
@@ -651,6 +662,43 @@ mumble_require_password: false
 # is far more than one voice stream needs.
 mumble_bandwidth: 558000
 mumble_max_users: 100
+
+# --- station -----------------------------------------------------------------
+#
+# The demo-recording station from github.com/bobcowher/marty-v1: a Flask page
+# (HUD, calibration, DATASET panel, RUN tab), a ZMQ client of the marty arm, and
+# the recorder that writes demo shards. That repository owns the code and its
+# dependencies; this one owns the user, the checkout's first clone, the
+# environment's first build, the unit and the firewall rule -- the same split
+# as bobgpt.
+#
+# Redeploying from marty-v1 is: git pull in station_root/src, then
+# station_root/env/bin/pip install -e 'station_root/src[station]', then
+# `sudo systemctl restart marty-station`. All three run as robertcowher, who
+# owns the tree, and an apply never undoes any of them.
+station_user: station
+station_root: /opt/marty-station
+station_repo: https://github.com/bobcowher/marty-v1.git
+
+# Bootstrap only -- the branch a fresh host starts on. Ansible clones once and
+# never updates, so a deploy that switches branches is not reverted. main has
+# no station; v2 is what marty itself runs (Robert's call, 2026-12-13).
+station_branch: v2
+
+# The env the station runs in, a conda prefix inside station_root rather than
+# a named env under /opt/conda: it has to be writable by the deploy, and the
+# shared prefix is root-only on purpose.
+station_python: "3.12"
+
+# The page. Binds all interfaces; ufw allows it from lan_subnet only.
+station_port: 8090
+station_robot: marty.local
+
+# Lab is the MASTER copy from 2026-12-13, not a mirror of the desktop's.
+# marty-v1-data's scripts/sync_data.sh pushes desktop -> lab and offers to
+# delete what the desktop lacks, so running it now would delete demos recorded
+# here. It is under /data, so the nightly restic backup covers it.
+station_dataset: "{{ data_root }}/datasets/marty-v1"
 
 # --- crash diagnostics -------------------------------------------------------
 #

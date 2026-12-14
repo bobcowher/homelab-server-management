@@ -27,6 +27,7 @@ MIN_UPTIME_MINUTES={{ power_min_uptime_minutes }}
 GPU_EXCLUDE_UNIT="{{ power_gpu_exclude_unit | default('') }}"
 BOBGPT_UNIT="{{ power_bobgpt_unit | default('') }}"
 MUMBLE_PORT="{{ power_mumble_port | default('') }}"
+STATION_PORT="{{ power_station_port | default('') }}"
 LOAD_MAX="{{ power_idle_load_max }}"
 CPU_MAX="{{ power_idle_cpu_max }}"
 OVERRIDE_FLAG="{{ power_override_flag }}"
@@ -221,6 +222,24 @@ else
     mumble_conns=$(grep -c . <<<"$mumble_out")
     report "mumble clients" "${mumble_conns} connected"
     [[ "$mumble_conns" -gt 0 ]] && veto "${mumble_conns} Mumble client(s) connected"
+fi
+
+# --- marty-v1 station --------------------------------------------------------
+#
+# Someone at the station is recording demos or driving the arm, and neither
+# moves CPU enough for the sar window to notice. An open page holds its event
+# stream (/api/stream) connected, so an established connection to the page
+# port is a browser looking at it. Same shape and same reasoning as Mumble
+# above: instantaneous, and a failed ss counts as activity.
+if [[ -z "$STATION_PORT" ]]; then
+    report "station browsers" "not installed"
+elif ! station_out=$(ss -Htn state established "( sport = :${STATION_PORT} )" 2>/dev/null); then
+    report "station browsers" "UNKNOWN (ss failed)"
+    veto "could not count station connections"
+else
+    station_conns=$(grep -c . <<<"$station_out")
+    report "station browsers" "${station_conns} connected"
+    [[ "$station_conns" -gt 0 ]] && veto "${station_conns} station connection(s) open"
 fi
 
 # --- Beekeeper --------------------------------------------------------------

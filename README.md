@@ -43,6 +43,11 @@ The web stack is a Docker Compose project with six containers:
 - File Browser exposes `/data` through the web UI.
 - node_exporter and DCGM exporter provide local-only host and GPU metrics.
 
+The marty station (from `github.com/bobcowher/marty-v1`) runs natively as
+`marty-station.service`. It is the demo-recording page for the marty robot
+arm, and it writes demos to `/data/datasets/marty-v1`, which is the master
+copy of that dataset.
+
 Beekeeper runs natively as its own user and manages training jobs. Its jobs use
 EGL for headless MuJoCo rendering and may start TensorBoard instances on ports
 6006 through 6016.
@@ -62,6 +67,7 @@ The useful endpoints are:
 | OpenAI-compatible API | `http://lab.local:8080/v1` |
 | Beekeeper | `http://lab.local:5000/` |
 | Mumble (voice) | `lab.local:64738`, no password (LAN only) |
+| marty station | `http://lab.local:8090/` |
 | SSH | `ssh robertcowher@lab.local` |
 
 Open WebUI and File Browser sit behind Caddy. Beekeeper is deliberately served
@@ -123,9 +129,9 @@ ansible-playbook -i inventory/hosts.yml hosts/lab/main.yml --tags webstack
 ansible-playbook -i inventory/hosts.yml hosts/lab/verify.yml --tags webstack
 ```
 
-Available tags are `base`, `users`, `storage`, `nvidia`, `docker`, `firewall`,
-`conda`, `tools`, `llama_swap`, `webstack`, `beekeeper`, `bobgpt`,
-`sonarqube`, `mumble`, `power`, and `backup`.
+Available tags are `base`, `users`, `diagnostics`, `storage`, `nvidia`,
+`docker`, `firewall`, `conda`, `tools`, `llama_swap`, `webstack`, `beekeeper`,
+`bobgpt`, `sonarqube`, `mumble`, `station`, `power`, and `backup`.
 
 ## Repository scripts
 
@@ -266,7 +272,7 @@ models unload after 900 seconds by default.
 
 | Name | Use | Placement | Measured generation |
 |---|---|---|---:|
-| `laguna-xs-2.1` | General chat and coding (Q4_K_M) | Both cards, `1,9` | 170 tok/s |
+| `laguna-xs-2.1` | General chat and coding (Q4_K_M) | Both cards, `1,9` | 164 tok/s |
 | `qwen3.6-35b` | Coding candidate (35B MoE, 3B active, Q4_K_M, MTP) | Both cards, `1,9` | 220 tok/s |
 | `ornith-1.5-35b` | Coding candidate (35B MoE, 3B active, Q4_K_M, MTP) | Both cards, `1,9` | 199 tok/s |
 | `qwen3.8-27b` | Coding candidate (dense 27B, Q6_K, 21 GB) | Both cards, `1,9` | 28 tok/s |
@@ -378,6 +384,14 @@ Restarting llama-swap stops any model it has loaded. Check `/running` first:
 sudo systemctl restart llama-swap
 ```
 
+marty station status and logs. It is redeployed from marty-v1, not from
+here; the runbook's "marty station" section has the three commands:
+
+```bash
+systemctl status marty-station
+journalctl -u marty-station -n 100
+```
+
 Mumble status, logs, and the clients connected right now:
 
 ```bash
@@ -423,7 +437,8 @@ The override disappears on the next boot. The machine checks hourly from
 midnight through 08:00 and powers off once it has been idle for the preceding
 hour. It stays off until someone presses the power button. Any of these keeps
 it up: recent CPU load, a CUDA process, Beekeeper training, recent llama-swap
-or bobgpt requests, an open login session, or a client connected to Mumble.
+or bobgpt requests, an open login session, a client connected to Mumble, or a
+browser connected to the marty station.
 
 ## Security and maintenance notes
 
@@ -460,6 +475,9 @@ The important ones are:
 - Container images and several tools use floating tags or branches, so this is
   configuration-reproducible rather than bit-for-bit reproducible.
 - Beekeeper keeps important state inside its Git checkout.
+- lab holds the master copy of the marty-v1 dataset. marty-v1-data's
+  `scripts/sync_data.sh` still pushes desktop to lab with deletes, and must
+  not be run.
 - Beekeeper's `deploy.sh` still refers to a different checkout path.
 - Inference and training can contend for VRAM.
 - Tailscale, TLS, Prometheus, and Grafana are not installed.

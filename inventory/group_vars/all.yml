@@ -13,5 +13,6 @@ user_uids:
   beekeeper: 2001
   llm: 2002
   files: 2003
+  station: 2004
 
 lan_subnet: 192.168.1.0/24

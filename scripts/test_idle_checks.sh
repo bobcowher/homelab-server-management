@@ -329,6 +329,26 @@ else
 fi
 
 echo
+echo "== station connections =="
+
+# Same three cases as Mumble: the signal is a copy of that block, so it gets a
+# copy of its tests rather than being assumed to work.
+check "no station port does not veto" "station browsers         not installed" \
+    's/^STATION_PORT=.*/STATION_PORT=""/'
+
+check "a station port with no connections counts zero" "station browsers         0 connected" \
+    's/^STATION_PORT=.*/STATION_PORT="1"/'
+
+if exec 3<>/dev/tcp/127.0.0.1/22 2>/dev/null; then
+    check "an established station connection vetoes" "station connection(s) open" \
+        's/^STATION_PORT=.*/STATION_PORT="22"/'
+    exec 3<&- 3>&-
+else
+    echo "FAIL  could not open a loopback connection to sshd for the station veto case"
+    fail=$(( fail + 1 ))
+fi
+
+echo
 echo "== gpu exclusion filter =="
 
 # bobgpt is a resident GPU service, and a CUDA context lives for the life of

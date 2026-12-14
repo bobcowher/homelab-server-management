@@ -1,0 +1,144 @@
+---
+# Provisions the host for marty-v1's station, whose CODE and DEPENDENCIES are
+# owned by github.com/bobcowher/marty-v1. This role installs a tree, a
+# bootstrap clone, a bootstrap environment, a unit, and write access to the
+# dataset. After the first apply it never touches the checkout or the
+# environment again, so a deploy from marty-v1 is not undone by a playbook run.
+#
+# The service user comes from the users role (lab_users), because it writes
+# under /data and so needs a pinned UID.
+
+# Owned by robertcowher, NOT by the service user, so the deploy (git pull,
+# pip install) needs no sudo. setgid keeps everything in group ml, which is how
+# the service reads it. robertcowher's umask is 002, so the files come out
+# group-writable: what keeps the service out of its own code is the unit's
+# ProtectSystem=strict, and verify.yml asserts that.
+- name: Create the station tree
+  ansible.builtin.file:
+    path: "{{ station_root }}"
+    state: directory
+    owner: robertcowher
+    group: ml
+    mode: "2775"
+
+# update: false is load-bearing, exactly as in roles/bobgpt: an updating clone
+# would revert a pull or fight a branch switch on every apply.
+- name: Bootstrap the checkout
+  ansible.builtin.git:
+    repo: "{{ station_repo }}"
+    dest: "{{ station_root }}/src"
+    version: "{{ station_branch }}"
+    update: false
+  become: true
+  become_user: robertcowher
+
+# The interpreter: a conda prefix inside the tree, because the shared
+# /opt/conda is root-only and Ubuntu's own python is 3.14, which the station's
+# dependencies are not built for. conda puts its package cache in
+# ~/.conda/pkgs.
+- name: Bootstrap the station interpreter
+  ansible.builtin.command:
+    cmd: >-
+      {{ conda_prefix }}/bin/conda create -y -q
+      -p {{ station_root }}/python python={{ station_python }}
+    creates: "{{ station_root }}/python/bin/python"
+  become: true
+  become_user: robertcowher
+
+# A venv on top of it, and the venv is load-bearing: it is the only thing that
+# switches off the user site-packages. The deploy runs pip as robertcowher, and
+# a plain conda env lets that pip count anything in ~robertcowher/.local as
+# already installed -- found 2026-12-13, when flask's `click` was skipped that
+# way and the service, which cannot see /home, died on import.
+- name: Bootstrap the station environment
+  ansible.builtin.command:
+    cmd: "{{ station_root }}/python/bin/python -m venv {{ station_root }}/env"
+    creates: "{{ station_root }}/env/bin/python"
+  become: true
+  become_user: robertcowher
+
+# Not `creates:` on some file pip happens to write: the test is whether the
+# station can actually start, asked as the service user, so it sees what the
+# unit sees. On a fresh host it cannot, and this installs the checkout's own
+# declared extras. Once it can, this never runs again, and what is installed is
+# the deploy's business.
+- name: Check whether the station's imports resolve
+  ansible.builtin.command: >-
+    {{ station_root }}/env/bin/python -c
+    "import station, flask, pygame_controllers, marty_v1_data"
+  args:
+    chdir: /
+  register: station_imports
+  changed_when: false
+  failed_when: false
+  become: true
+  become_user: "{{ station_user }}"
+
+- name: Bootstrap the station's dependencies from the checkout
+  ansible.builtin.command:
+    cmd: "{{ station_root }}/env/bin/pip install -q -e {{ station_root }}/src[station]"
+  when: station_imports.rc != 0
+  become: true
+  become_user: robertcowher
+  notify: Restart marty-station
+
+# --- the dataset --------------------------------------------------------------
+#
+# Lab is the master copy, and it was synced from the desktop as robertcowher,
+# so everything in it is robertcowher:robertcowher 775 and the service could
+# write none of it. The same two-pass ACL as roles/bobgpt: the first grants
+# group ml write on what is there, the second (the default entry) on what the
+# recorder and a task rename create later. setgid on the top directory keeps
+# new entries in group ml.
+#
+# The station user writes shards and renames task folders; robertcowher, also
+# in ml, can still edit, move and delete all of it by hand. On this kernel a
+# coreutils `mkdir` inside a default-ACL directory comes out sticky, which
+# would stop the OTHER user deleting in it; verify.yml fails on any sticky
+# directory here. The recorder uses os.makedirs, which is unaffected.
+- name: Create the dataset directory
+  ansible.builtin.file:
+    path: "{{ station_dataset }}"
+    state: directory
+    owner: robertcowher
+    group: ml
+    mode: "2775"
+
+- name: Grant group ml write on what is already in the dataset
+  ansible.posix.acl:
+    path: "{{ station_dataset }}"
+    entity: ml
+    etype: group
+    permissions: rwX
+    recursive: true
+    state: present
+
+- name: Grant group ml write on what is written to the dataset later
+  ansible.posix.acl:
+    path: "{{ station_dataset }}"
+    entity: ml
+    etype: group
+    permissions: rwX
+    default: true
+    recursive: true
+    state: present
+
+# --- the unit -----------------------------------------------------------------
+- name: Install the station unit
+  ansible.builtin.template:
+    src: marty-station.service.j2
+    dest: /etc/systemd/system/marty-station.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart marty-station
+
+# Enabled at boot (Robert's call, 2026-12-13): lab is the box that is already
+# waiting when marty powers on. Safe to leave running with nobody there: an
+# idle station sends marty nothing, so it never holds the arm.
+- name: Enable and start the station
+  ansible.builtin.systemd_service:
+    name: marty-station.service
+    enabled: true
+    state: started
+    daemon_reload: true

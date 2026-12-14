@@ -341,6 +341,7 @@
           # voice over TCP, so a missing UDP rule would pass every other check.
           - ufwst.stdout is search((mumble_port | string) + '/tcp')
           - ufwst.stdout is search((mumble_port | string) + '/udp')
+          - ufwst.stdout is search(station_port | string)
         fail_msg: "ufw is not in the expected state:\n{{ ufwst.stdout }}"
       tags: [firewall]
 
@@ -2024,6 +2025,7 @@
           - pw_dryrun.stdout is search('gpu compute processes')
           - pw_dryrun.stdout is search('login sessions')
           - pw_dryrun.stdout is search('mumble clients')
+          - pw_dryrun.stdout is search('station browsers')
         fail_msg: "The idle check did not evaluate every signal:\n{{ pw_dryrun.stdout }}"
       tags: [power]
 
@@ -2725,6 +2727,107 @@
           - vrf_mumble_db.stat.pw_name == 'mumble-server'
         fail_msg: "{{ mumble_data_dir }}/mumble-server.sqlite is missing or not owned by mumble-server"
       tags: [mumble]
+
+    # --- station --------------------------------------------------------------
+    - name: Read the station unit state
+      ansible.builtin.systemd_service:
+        name: marty-station.service
+      register: vrf_station_unit
+      tags: [station]
+
+    - name: The station is enabled and running as its own user
+      ansible.builtin.assert:
+        that:
+          - vrf_station_unit.status.UnitFileState == 'enabled'
+          - vrf_station_unit.status.ActiveState == 'active'
+          - vrf_station_unit.status.User == station_user
+          - vrf_station_unit.status.ReadWritePaths == station_dataset
+          - vrf_station_unit.status.ProtectSystem == 'strict'
+        fail_msg: >-
+          marty-station is not enabled and active as {{ station_user }}, or its
+          sandbox no longer limits writes to {{ station_dataset }}
+      tags: [station]
+
+    # From the controller, so it goes through ufw the way a browser does. From
+    # lab itself this would pass with the firewall rule missing.
+    - name: The station page answers from the LAN
+      ansible.builtin.uri:
+        url: "http://{{ ansible_host }}:{{ station_port }}/"
+        return_content: false
+        timeout: 10
+      delegate_to: localhost
+      become: false
+      register: vrf_station_page
+      retries: 6
+      delay: 5
+      until: vrf_station_page.status == 200
+      tags: [station]
+
+    # The checkout and the env are robertcowher's: that is what lets a deploy
+    # from marty-v1 run without sudo, and what keeps the service out of its
+    # own code.
+    - name: Read the station tree
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ station_root }}/src"
+        - "{{ station_root }}/python"
+        - "{{ station_root }}/env"
+      register: vrf_station_tree
+      tags: [station]
+
+    - name: The deploy owns the checkout and the environment
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.pw_name == 'robertcowher'
+        fail_msg: "{{ item.item }} is missing or not owned by robertcowher"
+      loop: "{{ vrf_station_tree.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      tags: [station]
+
+    # Probed as the service user, against the top and every task folder: a
+    # shard is saved into its task's folder, and a folder the station cannot
+    # write fails only when someone keeps a demo in it.
+    #
+    # bash's own `[ -w ]`, not test(1): on this host /usr/bin/test is the Rust
+    # coreutils, which reads the mode bits and ignores ACLs, so it reported
+    # every folder unwritable while `touch` as the same user worked.
+    - name: Probe the station user's write access to the dataset
+      ansible.builtin.shell: >-
+        find {{ station_dataset }} -maxdepth 1 -type d
+        ! -exec sudo -u {{ station_user }} bash -c '[ -w "$1" ]' _ {} \; -print
+      become: true
+      register: vrf_station_unwritable
+      changed_when: false
+      tags: [station]
+
+    - name: The station can write every task folder
+      ansible.builtin.assert:
+        that:
+          - vrf_station_unwritable.stdout | trim | length == 0
+        fail_msg: "{{ station_user }} cannot write: {{ vrf_station_unwritable.stdout_lines | join(', ') }}"
+      tags: [station]
+
+    # The same trap as the bobgpt tree: a hand `mkdir` under a default ACL is
+    # sticky on this kernel, and then only its owner can rename or delete in
+    # it -- the station's task rename fails on robertcowher's folders, or
+    # robertcowher's cleanup on the station's. chmod 2775 fixes one.
+    - name: Look for sticky directories in the dataset
+      ansible.builtin.command: find {{ station_dataset }} -xdev -type d -perm -1000
+      register: vrf_station_sticky
+      changed_when: false
+      tags: [station]
+
+    - name: No directory in the dataset is sticky
+      ansible.builtin.assert:
+        that:
+          - vrf_station_sticky.stdout | trim | length == 0
+        fail_msg: >-
+          Sticky directories in the dataset: {{ vrf_station_sticky.stdout_lines | join(', ') }}.
+          chmod 2775 each one.
+      tags: [station]
 
 # ansible-playbook exits 0 when a play matches no hosts. For a verification
 # playbook that is the worst possible default: a typo in the inventory or the
