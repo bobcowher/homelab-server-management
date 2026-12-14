@@ -761,7 +761,9 @@ pad.
 Ansible clones once (`update: false`) and installs dependencies only if the
 station's imports do not resolve, so a deploy is never undone by an apply. A
 deploy is three steps as `robertcowher`, none of which needs anything from
-this repository:
+this repository. marty-v1's `./deploy_station.sh [branch]` runs them from the
+desktop: with no argument it pushes the current branch and deploys that, and
+with a branch name it deploys that branch from GitHub without pushing. By hand:
 
 ```bash
 ssh lab 'cd /opt/marty-station/src && git fetch -q origin && git checkout -q <branch> \
