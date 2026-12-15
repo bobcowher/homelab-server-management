@@ -104,14 +104,15 @@ Only native services and Caddy are reachable from the LAN, each by its own ufw r
 | Service | Bind | Reach it at | Managed by |
 |---|---|---|---|
 | SSH | **LAN** `:22` | `ssh robertcowher@lab.local` | system |
-| Caddy | **LAN** `:80` | `http://lab.local/` | `webstack` |
+| Caddy | **LAN** `:80` | `http://lab.local/` — the home page | `webstack` |
+| Caddy | **LAN** `:8000` | `http://lab.local:8000/` — chat | `webstack` |
 | llama-swap | **LAN** `:8080` | `http://lab.local:8080/` | `llama-swap.service` |
 | Beekeeper | **LAN** `:5000` | `http://lab.local:5000/` | `beekeeper.service` |
 | bobgpt | **LAN** `:8100` | `http://lab.local:8100/` | `bobgpt.service` (not at boot) |
 | SonarQube | **LAN** `:9000` | `http://lab.local:9000/` | `sonarqube.service` |
 | marty station | **LAN** `:8090` | `http://lab.local:8090/` | `marty-station.service` |
 | Mumble | **LAN** `:64738` tcp+udp | `lab.local:64738` | `mumble-server.service` |
-| Open WebUI | local `127.0.0.1:3000` | `http://lab.local/` | `webstack` |
+| Open WebUI | local `127.0.0.1:3000` | `http://lab.local:8000/` | `webstack` |
 | File Browser | local `127.0.0.1:8081` | `http://lab.local/files/` | `webstack` |
 | node-exporter | local `127.0.0.1:9100` | local scrape only | `webstack` |
 | DCGM exporter | local `127.0.0.1:9400` | local scrape only | `webstack` |
@@ -123,9 +124,15 @@ Only native services and Caddy are reachable from the LAN, each by its own ufw r
 Caddy is a security control here, not a convenience. To confirm it works, run this **from another machine** — from lab itself it proves nothing:
 
 ```bash
-curl -m5 http://lab.local/        # 200 — Caddy answers
+curl -m5 http://lab.local/        # 200 — Caddy answers with the home page
+curl -m5 http://lab.local:8000/   # 200 — Caddy answers with chat
 curl -m5 http://lab.local:3000/   # must fail to connect
 ```
+
+Chat moved from `/` to `:8000` on 2026-12-14, when the home page took `/`. It
+is a Caddy site, not Open WebUI's own port; 3000 stays loopback-only, which is
+what the last line proves. Any other path on `:80` now returns 404 rather than
+falling through to Open WebUI.
 
 ### Beekeeper is the deliberate exception
 
@@ -264,7 +271,7 @@ ssh robertcowher@lab.local \
 
 ### Using it from the web UI
 
-Open WebUI at `http://lab.local/` is already pointed at llama-swap's OpenAI-compatible endpoint (`OPENAI_API_BASE_URL=http://host.docker.internal:8080/v1`, in the compose file). New models appear in its dropdown once llama-swap knows about them. If one doesn't show, refresh the model list under **Settings → Connections**.
+Open WebUI at `http://lab.local:8000/` is already pointed at llama-swap's OpenAI-compatible endpoint (`OPENAI_API_BASE_URL=http://host.docker.internal:8080/v1`, in the compose file). New models appear in its dropdown once llama-swap knows about them. If one doesn't show, refresh the model list under **Settings → Connections**.
 
 > ⚠️ **Container → host traffic needs its own firewall rule.** Open WebUI reaches llama-swap over the Docker bridge, so its packets arrive from `172.16.0.0/12`, *not* the LAN subnet. The `lan_subnet` ufw rule does not cover them and default-deny drops the traffic — the symptom is an empty model dropdown, **not** an error. There is a separate ufw rule for the bridge range. Any other native service containers must reach needs the same treatment.
 

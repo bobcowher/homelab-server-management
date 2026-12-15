@@ -37,7 +37,8 @@ or host CUDA toolkit.
 
 The web stack is a Docker Compose project with six containers:
 
-- Caddy is the only LAN-exposed container.
+- Caddy is the only LAN-exposed container. It serves the home page at
+  `http://lab.local/`, chat on `:8000`, and File Browser under `/files/`.
 - Open WebUI provides the browser chat interface.
 - SearXNG provides private web search to Open WebUI.
 - File Browser exposes `/data` through the web UI.
@@ -61,7 +62,8 @@ The useful endpoints are:
 
 | Service | Address |
 |---|---|
-| Open WebUI | `http://lab.local/` |
+| Home page (every service) | `http://lab.local/` |
+| Open WebUI (chat) | `http://lab.local:8000/` |
 | File Browser | `http://lab.local/files/` |
 | llama-swap API and UI | `http://lab.local:8080/` |
 | OpenAI-compatible API | `http://lab.local:8080/v1` |
@@ -70,9 +72,18 @@ The useful endpoints are:
 | marty station | `http://lab.local:8090/` |
 | SSH | `ssh robertcowher@lab.local` |
 
-Open WebUI and File Browser sit behind Caddy. Beekeeper is deliberately served
-on port 5000 because it does not support being mounted under a URL prefix.
+Open WebUI and File Browser sit behind Caddy. Open WebUI has a Caddy port of
+its own because it cannot be mounted under a URL prefix and the home page owns
+`/`. Beekeeper is deliberately served on port 5000 for the same reason.
 SearXNG and the metrics exporters are not exposed to the LAN.
+
+The home page is generated from `home_tiles` and `home_services` in
+`hosts/lab/vars.yml`: a tile for each service with a web page, each with a dot
+showing whether it answered when the page loaded, and a table of the services
+without one. A new service gets an entry there next to its port. Verify fails
+if an entry is missing from the page or a tile does not answer. Editing the
+page needs no restart: `--tags webstack` rewrites the file and Caddy serves it
+from disk.
 
 Most persistent application data and all model weights live under `/data`.
 The directory is on the root LVM filesystem, not a separate disk or mount.
