@@ -357,6 +357,7 @@
         that:
           - duser.stdout is search('RELATED,ESTABLISHED')
           - duser.stdout is search('dport 80')
+          - duser.stdout is search('dport ' ~ openwebui_port)
           - duser.stdout is search('-i ' ~ wan_interface ~ ' -j DROP')
         fail_msg: >-
           DOCKER-USER does not enforce the container policy:
@@ -1640,9 +1641,19 @@
         fail_msg: "docker-compose@webstack is {{ wsvc.status.ActiveState }}"
       tags: [webstack]
 
-    - name: Caddy serves Open WebUI at the root
+    - name: Caddy serves the home page at the root
       ansible.builtin.uri:
         url: "http://{{ ansible_host }}/"
+        return_content: true
+      register: home_root
+      retries: 20
+      delay: 5
+      until: home_root.status == 200 and 'No web page' in home_root.content
+      tags: [webstack]
+
+    - name: Caddy serves Open WebUI on its own port
+      ansible.builtin.uri:
+        url: "http://{{ ansible_host }}:{{ openwebui_port }}/"
         status_code: [200, 302, 401]
         follow_redirects: none
       # Open WebUI takes tens of seconds to become ready, so when a handler has
@@ -1653,6 +1664,33 @@
       retries: 20
       delay: 5
       until: webui_root.status in [200, 302, 401]
+      tags: [webstack]
+
+    # The page used to be Open WebUI's catch-all; anything else on :80 must now
+    # be a 404, not an Open WebUI route answering from the wrong port.
+    - name: Unknown paths on port 80 are 404, not Open WebUI
+      ansible.builtin.uri:
+        url: "http://{{ ansible_host }}/api/config"
+        status_code: 404
+      tags: [webstack]
+
+    # From the controller, through the firewall, like a browser on the LAN.
+    - name: Every tile on the home page answers
+      ansible.builtin.uri:
+        url: "{{ item.url }}"
+        status_code: [200, 301, 302, 303, 307, 308, 401]
+        follow_redirects: none
+        timeout: 10
+      loop: "{{ home_tiles }}"
+      loop_control:
+        label: "{{ item.name }}"
+      tags: [webstack]
+
+    - name: /files without the slash redirects
+      ansible.builtin.uri:
+        url: "http://{{ ansible_host }}/files"
+        status_code: [301, 302, 308]
+        follow_redirects: none
       tags: [webstack]
 
     - name: Caddy serves File Browser under /files

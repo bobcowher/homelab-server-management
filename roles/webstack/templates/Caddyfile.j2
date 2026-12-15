@@ -1,11 +1,23 @@
 # Managed by Ansible.
-:80 {
-	# Upstreams are addressed by compose SERVICE NAME, not 127.0.0.1. Caddy
-	# runs in a container, so loopback is the Caddy container itself and
-	# proxying to 127.0.0.1 fails with connection refused. The 127.0.0.1
-	# publications in the compose file exist for host-side debugging and to
-	# keep these services off any LAN address.
+#
+# Upstreams are addressed by compose SERVICE NAME, not 127.0.0.1. Caddy runs in
+# a container, so loopback is the Caddy container itself and proxying to
+# 127.0.0.1 fails with connection refused. The 127.0.0.1 publications in the
+# compose file exist for host-side debugging and to keep these services off any
+# LAN address.
 
+# The home page, File Browser, and the redirects to services on their own
+# ports. Chat is NOT here any more: it has its own site below.
+:80 {
+	# Exactly "/" and nothing else. The page is a directory mount
+	# (roles/webstack/tasks: "Write the home page"), read from disk per
+	# request, so a new version needs no restart.
+	handle / {
+		root * /srv/home
+		file_server
+	}
+
+	redir /files /files/
 	handle_path /files/* {
 		reverse_proxy filebrowser:80
 	}
@@ -29,7 +41,18 @@
 		redir http://lab.local:{{ sonarqube_port }}/ 302
 	}
 
+	# Everything else. This used to fall through to Open WebUI; now an old
+	# chat link fails plainly instead of half-loading chat on the wrong port.
 	handle {
-		reverse_proxy open-webui:8080
+		respond 404
 	}
+}
+
+# Chat. Its own site because Open WebUI cannot live under a subpath and uses
+# "/" for its own pages, so it cannot share :80 with the home page. Not 3000:
+# that is Open WebUI's loopback-only debug port and the runbook's "must fail to
+# connect from the LAN" canary. reverse_proxy passes the websocket Open WebUI
+# streams replies over.
+:{{ openwebui_port }} {
+	reverse_proxy open-webui:8080
 }

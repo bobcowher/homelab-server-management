@@ -8,8 +8,13 @@ services:
     # Docker published ports.
     ports:
       - "80:80"
+      # Chat (Open WebUI through Caddy). Same container port as host port,
+      # because DOCKER-USER matches the port after DNAT.
+      - "{{ openwebui_port }}:{{ openwebui_port }}"
     volumes:
       - /etc/docker/compose/webstack/Caddyfile:/etc/caddy/Caddyfile:ro
+      # A directory, not the file: see "Write the home page" in tasks.
+      - /etc/docker/compose/webstack/home:/srv/home:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
