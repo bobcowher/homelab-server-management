@@ -356,8 +356,10 @@
       ansible.builtin.assert:
         that:
           - duser.stdout is search('RELATED,ESTABLISHED')
-          - duser.stdout is search('dport 80')
-          - duser.stdout is search('dport ' ~ openwebui_port)
+          # Anchored on "-j RETURN": a bare 'dport 80' also matches the
+          # 8000 rule, so it passed with the port-80 rule gone.
+          - duser.stdout is search('--dport 80 -j RETURN')
+          - duser.stdout is search('--dport ' ~ openwebui_port ~ ' -j RETURN')
           - duser.stdout is search('-i ' ~ wan_interface ~ ' -j DROP')
         fail_msg: >-
           DOCKER-USER does not enforce the container policy:
@@ -1642,6 +1644,11 @@
       tags: [webstack]
 
     - name: Caddy serves the home page at the root
+      # From the controller: lab requesting its own published port goes through
+      # nat OUTPUT and never reaches DOCKER-USER, so a check run on lab passes
+      # with the LAN rule missing. Proven 2026-12-14 with a DROP inserted.
+      delegate_to: localhost
+      become: false
       ansible.builtin.uri:
         url: "http://{{ ansible_host }}/"
         return_content: true
@@ -1652,6 +1659,11 @@
       tags: [webstack]
 
     - name: Caddy serves Open WebUI on its own port
+      # From the controller: lab requesting its own published port goes through
+      # nat OUTPUT and never reaches DOCKER-USER, so a check run on lab passes
+      # with the LAN rule missing. Proven 2026-12-14 with a DROP inserted.
+      delegate_to: localhost
+      become: false
       ansible.builtin.uri:
         url: "http://{{ ansible_host }}:{{ openwebui_port }}/"
         status_code: [200, 302, 401]
@@ -1674,8 +1686,12 @@
         status_code: 404
       tags: [webstack]
 
-    # From the controller, through the firewall, like a browser on the LAN.
     - name: Every tile on the home page answers
+      # From the controller: lab requesting its own published port goes through
+      # nat OUTPUT and never reaches DOCKER-USER, so a check run on lab passes
+      # with the LAN rule missing. Proven 2026-12-14 with a DROP inserted.
+      delegate_to: localhost
+      become: false
       ansible.builtin.uri:
         url: "{{ item.url }}"
         status_code: [200, 301, 302, 303, 307, 308, 401]
