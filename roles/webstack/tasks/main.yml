@@ -62,6 +62,27 @@
     mode: "0644"
   notify: Restart webstack
 
+# The home page. Caddy mounts this DIRECTORY read-only and reads the file from
+# disk on every request, so a new version is live without restarting anything
+# -- hence no notify. The directory and not the file: Ansible replaces a file
+# atomically (new inode), and a single-file bind mount keeps serving the old
+# one until the container restarts.
+- name: Create the home page directory
+  ansible.builtin.file:
+    path: /etc/docker/compose/webstack/home
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Write the home page
+  ansible.builtin.template:
+    src: home.html.j2
+    dest: /etc/docker/compose/webstack/home/index.html
+    owner: root
+    group: root
+    mode: "0644"
+
 - name: Write the compose file
   ansible.builtin.template:
     src: docker-compose.yml.j2

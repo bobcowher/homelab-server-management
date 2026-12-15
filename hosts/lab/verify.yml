@@ -1662,6 +1662,22 @@
         follow_redirects: none
       tags: [webstack]
 
+    - name: Read the rendered home page
+      ansible.builtin.slurp:
+        src: /etc/docker/compose/webstack/home/index.html
+      register: vrf_home
+      tags: [webstack]
+
+    # The page is generated from vars.yml, so this is the check that it still
+    # is: every tile URL and every no-page address must appear on it.
+    - name: The home page lists every tile and every service from vars.yml
+      ansible.builtin.assert:
+        that:
+          - (vrf_home.content | b64decode) is search(item | regex_escape)
+        fail_msg: "{{ item }} is in vars.yml but not on the home page"
+      loop: "{{ home_tiles | map(attribute='url') | list + home_services | map(attribute='address') | list }}"
+      tags: [webstack]
+
     - name: /beekeeper/ redirects rather than proxying
       ansible.builtin.uri:
         url: "http://{{ ansible_host }}/beekeeper/"

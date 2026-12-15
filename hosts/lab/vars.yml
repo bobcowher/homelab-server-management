@@ -663,6 +663,69 @@ mumble_require_password: false
 mumble_bandwidth: 558000
 mumble_max_users: 100
 
+# --- home page ---------------------------------------------------------------
+#
+# http://lab.local/ is a page of tiles, one per service with a web page, plus
+# a table of the ones without. It is generated from these two lists, and
+# verify.yml checks that every entry reaches the page and every tile answers,
+# so a new service is one entry here next to its port.
+#
+# URLs are absolute to lab.local so the page works with JavaScript off; its
+# script rewrites the host to whatever name the page was loaded by (the IP,
+# or lab.pool from pool).
+
+# Chat, served by a second Caddy site. Not 3000: Open WebUI's loopback-only
+# 127.0.0.1:3000 is the runbook's "must fail to connect from the LAN" canary,
+# and verify asserts it, so reusing the number would turn that check inside
+# out.
+openwebui_port: 8000
+
+# Ports the page links to that had no variable before. Only the page uses
+# them; the services themselves are configured elsewhere.
+llama_swap_port: 8080
+beekeeper_port: 5000
+
+# icon: chat, arm, hive, folder, chip or gauge (symbols in home.html.j2).
+home_tiles:
+  - name: Chat
+    blurb: Talk to the local models
+    url: "http://lab.local:{{ openwebui_port }}/"
+    icon: chat
+  - name: marty station
+    blurb: Drive the arm and record demos
+    url: "http://lab.local:{{ station_port }}/"
+    icon: arm
+  - name: Beekeeper
+    blurb: Training runs
+    url: "http://lab.local:{{ beekeeper_port }}/"
+    icon: hive
+  - name: Files
+    blurb: Everything under /data
+    url: "http://lab.local/files/"
+    icon: folder
+  - name: Models
+    blurb: llama-swap, what is loaded
+    url: "http://lab.local:{{ llama_swap_port }}/"
+    icon: chip
+  - name: SonarQube
+    blurb: Code quality
+    url: "http://lab.local:{{ sonarqube_port }}/"
+    icon: gauge
+
+home_services:
+  - name: Mumble
+    address: "lab.local:{{ mumble_port }}"
+    note: Voice chat, no password, LAN only
+  - name: OpenAI API
+    address: "http://lab.local:{{ llama_swap_port }}/v1"
+    note: "Every llama-swap model. API key: none"
+  - name: bobgpt
+    address: "http://lab.local:{{ bobgpt_port }}"
+    note: Started by hand; also listed in Chat
+  - name: SSH
+    address: "ssh robertcowher@lab.local"
+    note: Keys only
+
 # --- station -----------------------------------------------------------------
 #
 # The demo-recording station from github.com/bobcowher/marty-v1: a Flask page
