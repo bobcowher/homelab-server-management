@@ -75,6 +75,8 @@ so nothing but the server itself ever reads those paths.
   `deploy_lab.sh` from the audio branch is marty-v1's housekeeping, whenever
   its owner gets to it; nothing here depends on it.
 - The box keeps its overnight shutdown.
+- `audio` is not a long-lived branch (Robert, 2026-12-17), so the bootstrap
+  does not name it; see the tree below.
 
 ## My calls (Robert to check)
 
@@ -86,13 +88,21 @@ so nothing but the server itself ever reads those paths.
   needs no sudo; setgid keeps everything in `ml`; the unit's
   `ProtectSystem=strict` is what keeps the server out of its own code, and
   verify asserts that. Station's reasoning, verbatim.
-  - `src/` — marty-v1, bootstrap branch `audio` (what runs today), cloned
-    once, `update: false`.
+  - `src/` — marty-v1, cloned only if missing and then left alone: branch,
+    commits and uncommitted work (Robert, 2026-12-17: an apply must be safe
+    under other agents' work). The branch setting therefore matters once. It
+    defaults to `v2`, like the station's, because `v2` outlives `audio`. But
+    as of 2026-12-17 the hand-run server runs `audio`, 14 commits ahead of
+    `v2`, including `fetch.py`, STEPS PER PLAN and HOME ending a run. So the
+    cutover's first apply passes `-e vla_branch=audio`. After `audio` merges,
+    whoever next deploys marty-v1 switches the checkout to `v2`. Until then, a
+    rebuilt lab needs the same flag.
   - `policy/` — marty-v1-vla, read-only to the server, used through
     `--vla-repo` (a `sys.path` insert in `__main__.py`).
   - `env/` — a venv on the shared conda `py312`, built with the policy
-    repo's `requirements.txt`, then `-e src` (bobgpt's pattern, and how the
-    live env was built by hand on the 14th).
+    repo's `requirements.txt`, then `-e src` (how the live env was built by
+    hand on the 14th). Installed once, recorded by a marker file, and not
+    retried when an import fails: unfinished work in `src/` can cause that.
   - `checkpoints/` — owned `vla:ml` 2775. The server writes here — `fetch.py`
     pulls finished runs from Beekeeper's local API every minute — and lists
     it for the RUN tab; robertcowher reads via `ml` for by-hand probes.
@@ -103,9 +113,13 @@ so nothing but the server itself ever reads those paths.
   `ProtectSystem=strict`.
 
 - **Unit**: `User=vla`, `Group=ml`, `WorkingDirectory=/opt/marty-vla/src`,
-  the command line it runs today, with the new paths:
+  the command line it runs today, with the new paths and the state file:
   `-m vla_server --vla-repo /opt/marty-vla/policy
-  --checkpoint-dir /opt/marty-vla/checkpoints --gpu 3060 --port 5570`.
+  --checkpoint-dir /opt/marty-vla/checkpoints
+  --state-file /var/lib/marty-vla/server.json --gpu 3060 --port 5570`.
+  `--state-file` is not optional: its default is under `~/.config`, which
+  `ProtectHome` blocks, and a failed state write leaves the server reporting
+  "loading" until it is restarted.
   Every path flag is absolute, so no `~` default ever expands against the
   vla user's (invisible) home. One non-flag default still points there:
   every start rebuilds the policy's frozen backbone from the hub — pinned
@@ -135,22 +149,40 @@ so nothing but the server itself ever reads those paths.
   already a keep-awake signal.
 
 - **Migration**: one-time, guarded, inside the role: create the user, tree,
-  and env; copy three things only if their targets are absent — the
-  checkpoints, the pick file, and the warm backbone snapshot from
-  robertcowher's HuggingFace cache. A fresh-host bootstrap then has nothing
-  to copy and never depends on a home directory: it downloads the backbone
-  on first start instead, reproducibly, at the pinned revision. The pick
-  file is not copied verbatim — its `checkpoint` value is an absolute home
-  path that `ProtectHome` makes unreadable, and the server treats that as
-  no pick at all — so the migration rewrites the value into the new
-  checkpoints dir, keeping `execute_steps`, and the cutover comes up with
-  model 16 already loaded rather than asking for a RUN-tab re-pick. Then the
-  cutover, arm idle: stop the hand-run server, `systemctl enable --now
-  marty-vla`. The copies happen while the old server still runs, so the
-  switch itself stays short, and the station stays up throughout.
-  `~/marty-vla` retires by hand after the RUN tab test passes — a probe
-  process was using that env as of 2026-12-16, so the plan sequences the
-  removal; the role never touches home.
+  and env, then copy three things from robertcowher's home, each only if its
+  source exists and its target does not. A fresh-host bootstrap has nothing
+  to copy and never depends on a home directory. The role only reads home.
+  - Checkpoints, file by file (the role has already created the directory,
+    so its existence proves nothing). Keep mtimes: the RUN tab lists newest
+    first by mtime. Copy to a name not ending in `.pth`, then rename:
+    `fetch.py` skips any `.pth` that exists, so a truncated one would stay.
+  - The backbone: the model's directory in the HuggingFace cache AND the
+    shared blob its weights point to. The model directory is only 3.5 MB;
+    its `model.safetensors` resolves through two relative symlinks to a
+    2.0 GB file in `hub/blobs/cd/`. Keep the layout relative to `hub/` so
+    the links still resolve, and take only that blob: all of `hub/blobs` is
+    29 GB, mostly an unrelated dataset.
+  - The pick file, rewritten rather than copied: its `checkpoint` value is
+    an absolute home path that `ProtectHome` makes unreadable, and the
+    server treats that as no pick at all. Keep the file name, whichever model
+    it is at that moment, point it into the new checkpoints dir, and keep
+    `execute_steps`. The server then comes up with the same model loaded.
+
+- **Cutover**: two applies, arm idle for the second. A person stops the old
+  server; the role never kills a process it does not own.
+  1. The first apply builds the tree and env and copies the checkpoints and
+     backbone while the old server still runs. Then, finding :5570 held by
+     something other than `marty-vla.service`, it fails with a message that
+     says to stop the hand-run server. Without that guard the unit would
+     crash-loop on the port.
+  2. Stop the hand-run server and apply again. The role copies any checkpoint
+     that arrived in between, writes the pick file, and enables and starts the
+     unit. The pick is last so that it is the old server's final one.
+
+  The station stays up throughout. A fresh host has nothing on :5570 and goes
+  through in one apply. `~/marty-vla` retires by hand after the RUN tab test
+  passes — a probe process was using that env as of 2026-12-16, so the plan
+  sequences the removal.
 
 - **On a fresh host**: the server starts and waits with no model — verified
   against `vla_server`'s code, not assumed — listing checkpoints and
@@ -162,13 +194,25 @@ so nothing but the server itself ever reads those paths.
 
 - The unit is enabled, active, `User=vla`, and its `ReadWritePaths` is what
   the template says — the shape of the station's check.
-- :5570 is listening, locally.
-- The checkpoints dir is `vla:ml`; the state file exists, and its
-  checkpoint path points inside the tree — the assertion that would have
-  caught a verbatim pick-file copy.
-- The unit's HuggingFace cache holds the backbone.
+- The server answers a `status` request on 127.0.0.1:5570 (`vla_server.cli`),
+  retried until its state is no longer `loading`. A listening port is not
+  enough: the server opens it before it loads the policy. The retry window
+  has to cover a fresh host's 2 GB backbone download.
+- If the state file exists and names a checkpoint, that path is inside the
+  tree, and `status` reports that model loaded with no error. This catches a
+  verbatim pick-file copy. With no state file or no pick, as on a fresh host,
+  it is skipped.
+- ufw has no rule for :5570. The server binds every interface, so the
+  default deny is what keeps it off the LAN.
+- The checkpoints dir is `vla:ml`.
+- After `status` has left `loading`, the unit's HuggingFace cache holds the
+  backbone weights, checked through the symlinks (`stat -L`, about 2 GB); a
+  dangling link fails.
 - The idle check's dry run still evaluates every signal, and its gpu line
   reports the exclusions.
+- `scripts/test_idle_checks.sh` covers two excluded units: both units' pids
+  are dropped, and a pid outside them still vetoes. Today it tests only the
+  pid filter.
 - A second apply ends `changed=0`.
 
 ## Left to the builder
@@ -179,8 +223,10 @@ so nothing but the server itself ever reads those paths.
 - Names in `hosts/lab/vars.yml` (`vla_user`, `vla_root`, `vla_branch`,
   `vla_port`, `vla_gpu`, ...), the `vla` entry in `lab_users`, UID 2005 in
   `user_uids`.
-- The guarded migration tasks (copy-if-absent) and the cutover's exact
-  sequence in the plan.
+- The task-level form of the guarded copies and of the :5570 guard.
+- The rename's leftovers: `docs/RUNBOOK.md` and the comments in
+  `hosts/lab/vars.yml` and the idle script still describe a single
+  `power_gpu_exclude_unit`.
 - `verify.yml` wording, the README's "what is deployed" line, and the
   RUNBOOK section: status, logs, the by-hand redeploy — which pulls BOTH
   trees (`src/` and `policy/`), installs the policy's requirements and the

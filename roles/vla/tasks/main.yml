@@ -1,0 +1,291 @@
+---
+# Provisions the host for marty-v1's VLA policy server, whose CODE and
+# DEPENDENCIES are owned by github.com/bobcowher/marty-v1 and
+# github.com/bobcowher/marty-v1-vla. This role installs a tree, two bootstrap
+# clones, a bootstrap environment, the state directory, the unit, and a
+# one-time migration off the hand-run copy in robertcowher's home. After the
+# first apply it never touches the checkouts or the environment.
+#
+# The service user comes from the users role (lab_users), with its UID pinned
+# in inventory/group_vars/all.yml like every service user's.
+
+# Owned by robertcowher, NOT by the service user, so the deploy (git pull,
+# pip install) needs no sudo. setgid keeps everything in group ml; what keeps
+# the server out of its own code is the unit's ProtectSystem=strict, and
+# verify.yml asserts that.
+- name: Create the VLA tree
+  ansible.builtin.file:
+    path: "{{ vla_root }}"
+    state: directory
+    owner: robertcowher
+    group: ml
+    mode: "2775"
+
+# The one tree the service writes: fetch.py pulls finished runs here and the
+# RUN tab lists it. Owned by the service user; robertcowher reads via ml.
+- name: Create the checkpoints directory
+  ansible.builtin.file:
+    path: "{{ vla_root }}/checkpoints"
+    state: directory
+    owner: "{{ vla_user }}"
+    group: ml
+    mode: "2775"
+
+# update: false is load-bearing: clone if nothing is there, and otherwise leave
+# the checkout alone -- branch, commits and uncommitted work included. People
+# and other agents work in these trees, and an apply must be safe under them.
+- name: Bootstrap the marty-v1 checkout
+  ansible.builtin.git:
+    repo: "{{ vla_repo }}"
+    dest: "{{ vla_root }}/src"
+    version: "{{ vla_branch }}"
+    update: false
+  become: true
+  become_user: robertcowher
+
+- name: Bootstrap the policy checkout
+  ansible.builtin.git:
+    repo: "{{ vla_policy_repo }}"
+    dest: "{{ vla_root }}/policy"
+    version: "{{ vla_policy_branch }}"
+    update: false
+  become: true
+  become_user: robertcowher
+
+# The venv is the interpreter here, not a conda env of its own: the shared
+# prefix is root-only, and the deploy must be able to pip install into this
+# tree without sudo. It is also what switches off the user site-packages,
+# which a service with ProtectHome=true must not be able to see.
+- name: Bootstrap the VLA environment
+  ansible.builtin.command:
+    cmd: "{{ vla_python }} -m venv {{ vla_root }}/env"
+    creates: "{{ vla_root }}/env/bin/python"
+  become: true
+  become_user: robertcowher
+
+# Installed once, and the marker says so. Deliberately NOT "do the imports
+# resolve?", which is what roles/station asks: a half-finished change in src/
+# or policy/ breaks an import too, and an apply must not answer that by
+# reinstalling packages under whoever is working there. The marker is written
+# last, so an interrupted first install is run again.
+#
+# Requirements first, then src: the requirements pin an older marty-gym that
+# the editable install has to replace.
+- name: Bootstrap the VLA dependencies
+  ansible.builtin.shell:
+    executable: /bin/bash
+    creates: "{{ vla_root }}/env/.ansible-bootstrapped"
+    cmd: |
+      set -euo pipefail
+      "{{ vla_root }}/env/bin/pip" install -q -r "{{ vla_root }}/policy/requirements.txt"
+      "{{ vla_root }}/env/bin/pip" install -q -e "{{ vla_root }}/src"
+      touch "{{ vla_root }}/env/.ansible-bootstrapped"
+  become: true
+  become_user: robertcowher
+  notify: Restart marty-vla
+
+# 0755 matches what StateDirectory would create, so systemd's own handling of
+# the directory and this task agree and a second apply changes nothing.
+- name: Create the VLA state directory
+  ansible.builtin.file:
+    path: "{{ vla_state_dir }}"
+    state: directory
+    owner: "{{ vla_user }}"
+    group: ml
+    mode: "0755"
+
+# --- the one-time migration ---------------------------------------------------
+#
+# Copies the hand-run server's serving state out of robertcowher's home. Every
+# copy is guarded: a fresh host has nothing to migrate and never depends on a
+# home directory, and the role only ever reads home.
+
+# Copy to a name not ending in .pth, then rename: fetch.py skips any .pth
+# that exists, so a truncated one would stay forever. mtime is kept because
+# the RUN tab lists newest first.
+- name: Migrate the checkpoints
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      src_dir="{{ vla_migrate_home }}/marty-vla/checkpoints"
+      dst_dir="{{ vla_root }}/checkpoints"
+      if [ -d "$src_dir" ]; then
+        for f in "$src_dir"/*.pth; do
+          if [ ! -f "$f" ]; then continue; fi
+          name=$(basename "$f")
+          if [ -e "$dst_dir/$name" ]; then continue; fi
+          cp -p "$f" "$dst_dir/$name.migrating"
+          chown {{ vla_user }}:ml "$dst_dir/$name.migrating"
+          chmod 0664 "$dst_dir/$name.migrating"
+          mv "$dst_dir/$name.migrating" "$dst_dir/$name"
+          echo "MIGRATED checkpoint $name"
+        done
+      fi
+  register: vla_checkpoint_migration
+  changed_when: "'MIGRATED checkpoint' in vla_checkpoint_migration.stdout"
+
+# The frozen backbone the policy rebuilds from the hub cache at every start.
+# The model directory is a few MB of symlinks; the 2 GB of weights live in
+# hub/blobs, shared with 29 GB of an unrelated dataset, so only the files the
+# model's links resolve to are copied -- never all of hub/blobs. Shared files
+# first and the model directory last, each through a temporary name, so an
+# interrupted copy is redone rather than trusted.
+#
+# cmd: rather than the free form, here and in the two like it: Ansible splits
+# a free-form script as arguments, and an apostrophe in a comment breaks that.
+- name: Migrate the HuggingFace backbone
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      src_hub="{{ vla_migrate_home }}/.cache/huggingface/hub"
+      dst_hub="{{ vla_state_dir }}/huggingface/hub"
+      model="models--HuggingFaceTB--SmolVLM2-500M-Video-Instruct"
+      src_model="$src_hub/$model"
+      dst_model="$dst_hub/$model"
+
+      if [ ! -d "$src_model" ]; then
+        exit 0
+      fi
+      # Already migrated: the target's weights resolve through their symlinks
+      # to a real file. A dangling link does not count and is re-copied.
+      for f in "$dst_model"/snapshots/*/model.safetensors; do
+        if [ -f "$f" ]; then
+          exit 0
+        fi
+      done
+
+      # Every file OUTSIDE the model directory that its symlinks resolve to,
+      # at the same path relative to hub/, so the relative links keep resolving.
+      # readlink -f walks the whole chain, so both symlink levels -- the
+      # snapshot entry and the blobs entry it points at -- are covered here.
+      while IFS= read -r -d '' link; do
+        resolved=$(readlink -f "$link")
+        case "$resolved" in
+          "$src_model"/*) continue ;;
+          "$src_hub"/*) ;;
+          *) continue ;;
+        esac
+        rel=${resolved#"$src_hub"/}
+        dst_file="$dst_hub/$rel"
+        if [ -e "$dst_file" ]; then continue; fi
+        mkdir -p "$(dirname "$dst_file")"
+        cp -p "$resolved" "$dst_file.migrating"
+        chown {{ vla_user }}:ml "$dst_file.migrating"
+        chmod 0644 "$dst_file.migrating"
+        mv "$dst_file.migrating" "$dst_file"
+        echo "MIGRATED backbone $rel"
+      done < <(find "$src_model" -type l -print0)
+
+      # mkdir -p above left directories root-owned, HF_HOME itself included, and
+      # the server must be able to write to all of it.
+      mkdir -p "$dst_hub"
+      chown -R -h {{ vla_user }}:ml "{{ vla_state_dir }}/huggingface"
+
+      # The model directory itself, symlinks preserved, last. rm first: cp -a
+      # into an existing directory would nest, and an interrupted copy is
+      # garbage by definition -- the shared files above are already in place.
+      if [ ! -e "$dst_model" ]; then
+        rm -rf "$dst_model.migrating"
+        cp -a "$src_model" "$dst_model.migrating"
+        chown -R -h {{ vla_user }}:ml "$dst_model.migrating"
+        mv "$dst_model.migrating" "$dst_model"
+        echo "MIGRATED backbone $model"
+      fi
+  register: vla_backbone_migration
+  changed_when: "'MIGRATED backbone' in vla_backbone_migration.stdout"
+
+# --- the unit ----------------------------------------------------------------
+- name: Install the VLA unit
+  ansible.builtin.template:
+    src: marty-vla.service.j2
+    dest: /etc/systemd/system/marty-vla.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart marty-vla
+
+# --- the cutover guard ---------------------------------------------------------
+#
+# The FIRST apply of this role runs while the hand-run server still holds the
+# port. Starting the unit then would crash-loop it, so the guard fails the
+# apply with instructions instead. The role never kills a process it does not
+# own; the station stays up throughout.
+- name: Check whether the VLA port is held
+  ansible.builtin.command: ss -Hltn "( sport = :{{ vla_port }} )"
+  register: vla_port_held
+  changed_when: false
+  failed_when: false
+
+- name: Check whether the VLA unit is already running
+  ansible.builtin.command: systemctl is-active marty-vla.service
+  register: vla_unit_active
+  changed_when: false
+  failed_when: false
+
+- name: Refuse to start the unit under the hand-run server
+  ansible.builtin.assert:
+    that:
+      - vla_port_held.rc == 0
+      - vla_unit_active.stdout == 'active' or vla_port_held.stdout | trim | length == 0
+    fail_msg: >-
+      Something is listening on {{ vla_port }} and marty-vla.service is not
+      running -- the hand-run server in {{ vla_migrate_home }}/marty-vla,
+      most likely. Starting the unit now would crash-loop it on the port.
+      Stop the hand-run server (with the arm idle), then apply again; this
+      role does not kill processes it does not own.
+
+# --- the pick ------------------------------------------------------------------
+#
+# Written, not copied: the old file's checkpoint is an absolute home path that
+# ProtectHome makes unreadable, and the server treats that as no pick at all.
+# Last of the migration, and only while the target is absent, so it is the old
+# server's FINAL pick.
+- name: Migrate the RUN tab's model pick
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      src="{{ vla_migrate_home }}/.config/marty-vla/server.json"
+      dst="{{ vla_state_dir }}/server.json"
+      ckpt_dir="{{ vla_root }}/checkpoints"
+      if [ -f "$dst" ]; then
+        exit 0
+      fi
+      if [ ! -f "$src" ]; then
+        exit 0
+      fi
+
+      # Only if the picked file was actually migrated; otherwise the server
+      # comes up with no model, as on a fresh host.
+      new_ckpt=""
+      old_ckpt=$(jq -r '.checkpoint // empty' "$src")
+      if [ -n "$old_ckpt" ]; then
+        name=$(basename "$old_ckpt")
+        if [ -f "$ckpt_dir/$name" ]; then
+          new_ckpt="$ckpt_dir/$name"
+        fi
+      fi
+
+      if [ -n "$new_ckpt" ]; then
+        jq -c --arg checkpoint "$new_ckpt" '. + {checkpoint: $checkpoint}' "$src" \
+          > "$dst.migrating"
+      else
+        jq -c 'del(.checkpoint)' "$src" > "$dst.migrating"
+      fi
+      chown {{ vla_user }}:ml "$dst.migrating"
+      chmod 0664 "$dst.migrating"
+      mv "$dst.migrating" "$dst"
+      echo "MIGRATED pick $new_ckpt"
+  register: vla_pick_migration
+  changed_when: "'MIGRATED pick' in vla_pick_migration.stdout"
+
+# Enabled at boot: the RUN tab must find the server there. An idle server costs
+# one CUDA context, which the idle check excludes by identity.
+- name: Enable and start the VLA server
+  ansible.builtin.systemd_service:
+    name: marty-vla.service
+    enabled: true
+    state: started
+    daemon_reload: true

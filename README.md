@@ -49,6 +49,15 @@ The marty station (from `github.com/bobcowher/marty-v1`) runs natively as
 arm, and it writes demos to `/data/datasets/marty-v1`, which is the master
 copy of that dataset.
 
+The marty VLA server (its own marty-v1 checkout, separate from the station's,
+plus the policy from `github.com/bobcowher/marty-v1-vla`) runs natively as `marty-vla.service`.
+It serves the station's RUN tab: it holds the policy on the RTX 3060, answers
+the command inbox on `:5570` (the station connects over loopback), remembers
+the model the RUN tab last picked, and copies each finished Beekeeper run's
+checkpoint into `/opt/marty-vla/checkpoints` for picking. It binds all
+interfaces but has no ufw rule, so the firewall's default deny is what keeps
+it off the LAN.
+
 Beekeeper runs natively as its own user and manages training jobs. Its jobs use
 EGL for headless MuJoCo rendering and may start TensorBoard instances on ports
 6006 through 6016.
@@ -142,7 +151,7 @@ ansible-playbook -i inventory/hosts.yml hosts/lab/verify.yml --tags webstack
 
 Available tags are `base`, `users`, `diagnostics`, `storage`, `nvidia`,
 `docker`, `firewall`, `conda`, `tools`, `llama_swap`, `webstack`, `beekeeper`,
-`bobgpt`, `sonarqube`, `mumble`, `station`, `power`, and `backup`.
+`bobgpt`, `sonarqube`, `mumble`, `station`, `vla`, `power`, and `backup`.
 
 ## Repository scripts
 

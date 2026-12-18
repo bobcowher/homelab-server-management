@@ -2899,6 +2899,243 @@
           chmod 2775 each one.
       tags: [station]
 
+    # --- vla -------------------------------------------------------------------
+    #
+    # The marty-v1 VLA policy server behind the station's RUN tab. Like the
+    # station's block, this covers the host contract; whether the policy
+    # itself works is marty-v1's business.
+
+    - name: Read the marty-vla unit state
+      ansible.builtin.systemd_service:
+        name: marty-vla.service
+      register: vrf_vla_unit
+      tags: [vla]
+
+    - name: The VLA server is enabled and running as its own user
+      ansible.builtin.assert:
+        that:
+          - vrf_vla_unit.status.UnitFileState == 'enabled'
+          - vrf_vla_unit.status.ActiveState == 'active'
+          - vrf_vla_unit.status.User == vla_user
+          - vrf_vla_unit.status.ReadWritePaths == vla_root ~ '/checkpoints'
+          - vrf_vla_unit.status.ProtectSystem == 'strict'
+        fail_msg: >-
+          marty-vla is not enabled and active as {{ vla_user }}, or its sandbox
+          no longer limits writes to {{ vla_root }}/checkpoints:
+          {{ vrf_vla_unit.status | default({}) }}
+      tags: [vla]
+
+    # robertcowher's, like the station's: that is what lets a deploy run
+    # without sudo, and what keeps the service out of its own code.
+    - name: Read the VLA tree
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ vla_root }}/src"
+        - "{{ vla_root }}/policy"
+        - "{{ vla_root }}/env"
+      register: vrf_vla_tree
+      tags: [vla]
+
+    - name: The deploy owns both checkouts and the environment
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.pw_name == 'robertcowher'
+        fail_msg: "{{ item.item }} is missing or not owned by robertcowher"
+      loop: "{{ vrf_vla_tree.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      tags: [vla]
+
+    - name: Read the checkpoints directory
+      ansible.builtin.stat:
+        path: "{{ vla_root }}/checkpoints"
+      register: vrf_vla_ckpt_dir
+      tags: [vla]
+
+    - name: The checkpoints belong to the service user
+      ansible.builtin.assert:
+        that:
+          - vrf_vla_ckpt_dir.stat.exists
+          - vrf_vla_ckpt_dir.stat.pw_name == vla_user
+          - vrf_vla_ckpt_dir.stat.gr_name == 'ml'
+        fail_msg: >-
+          {{ vla_root }}/checkpoints is
+          {{ vrf_vla_ckpt_dir.stat.pw_name | default('missing') }}:{{
+          vrf_vla_ckpt_dir.stat.gr_name | default('-') }}, expected
+          {{ vla_user }}:ml. The server writes here as fetch.py pulls runs.
+      tags: [vla]
+
+    # A listening port is not enough: the server opens it before it loads the
+    # policy, and reports "loading" until the backbone is built. So the probe
+    # is the server's own status command, retried past a fresh host's 2 GB
+    # backbone download. An "ok":false reply has no "state" key, which must
+    # read as not-ready rather than crash the check.
+    - name: Ask the VLA server for its status
+      ansible.builtin.command: >-
+        {{ vla_root }}/env/bin/python -m vla_server.cli
+        --lab 127.0.0.1:{{ vla_port }} status
+      args:
+        chdir: "{{ vla_root }}/src"
+      become: true
+      become_user: robertcowher
+      register: vla_status
+      changed_when: false
+      retries: 90
+      delay: 10
+      until: >-
+        vla_status.stdout is search('"ok"')
+        and (vla_status.stdout | from_json).ok | default(false) | bool
+        and ((vla_status.stdout | from_json).state | default('loading')) != 'loading'
+      tags: [vla]
+
+    - name: Check for the VLA state file
+      ansible.builtin.stat:
+        path: "{{ vla_state_dir }}/server.json"
+      register: vla_state_file_stat
+      tags: [vla]
+
+    - name: Read the VLA state file
+      ansible.builtin.slurp:
+        src: "{{ vla_state_dir }}/server.json"
+      register: vla_state_file
+      when: vla_state_file_stat.stat.exists
+      tags: [vla]
+
+    - name: Record the server's picked checkpoint
+      ansible.builtin.set_fact:
+        # '' with no state file, no checkpoint key, or a null pick -- each
+        # legitimately pick-less, and the checks below skip on ''.
+        vla_pick: >-
+          {{ ((vla_state_file.content | b64decode | from_json).checkpoint)
+             if (vla_state_file_stat.stat.exists
+                 and (vla_state_file.content | b64decode | from_json).checkpoint is string)
+             else '' }}
+      tags: [vla]
+
+    # The one check that catches a verbatim pick-file copy: its checkpoint
+    # would still be an absolute home path, which ProtectHome makes unreadable
+    # and the server treats as no pick at all.
+    - name: The picked checkpoint lives inside the VLA tree
+      ansible.builtin.assert:
+        that:
+          - vla_pick is match((vla_root ~ '/checkpoints/') | regex_escape)
+        fail_msg: >-
+          The state file names "{{ vla_pick }}" as its checkpoint, which is
+          outside {{ vla_root }}/checkpoints. The migration was supposed to
+          rewrite the home path into the tree.
+      when: vla_pick | length > 0
+      tags: [vla]
+
+    - name: The status reply shows the picked model loaded without error
+      ansible.builtin.assert:
+        that:
+          - (vla_status.stdout | from_json).model.path | default('') == vla_pick
+          - not ((vla_status.stdout | from_json).model.error is string
+                 and ((vla_status.stdout | from_json).model.error | trim) | length > 0)
+        fail_msg: >-
+          The state file names "{{ vla_pick }}" but the status reply reports
+          model {{ (vla_status.stdout | from_json).model | default({}) }}.
+          The pick points somewhere the server cannot load it from.
+      when: vla_pick | length > 0
+      tags: [vla]
+
+    # stat -L resolves the cache's two symlink levels, so a dangling link
+    # fails here. The floor is one gigabyte: the real weights are ~2 GB, and
+    # anything smaller is not them -- a config-only model dir would otherwise
+    # pass a name-only check.
+    - name: Measure the backbone weights through the cache symlinks
+      ansible.builtin.shell:
+        cmd: >-
+          stat -Lc '%s'
+          "{{ vla_state_dir }}/huggingface/hub/models--HuggingFaceTB--SmolVLM2-500M-Video-Instruct/snapshots"/*/model.safetensors
+      args:
+        executable: /bin/bash
+      register: vrf_vla_backbone
+      changed_when: false
+      failed_when: false
+      tags: [vla]
+
+    - name: The backbone weights are cached and resolve through their symlinks
+      ansible.builtin.assert:
+        that:
+          - vrf_vla_backbone.rc == 0
+          - (vrf_vla_backbone.stdout_lines | first | default('0')) | int > 1000000000
+        fail_msg: >-
+          {{ vla_state_dir }}/huggingface/hub does not hold the SmolVLM2
+          backbone weights (rc={{ vrf_vla_backbone.rc }}):
+          {{ vrf_vla_backbone.stdout | default('') | trim }}
+          {{ vrf_vla_backbone.stderr | default('') | trim }}.
+          A dangling cache link means the unit re-downloads 2 GB at every
+          start.
+      tags: [vla]
+
+    # The server binds every interface, so the default deny is the only thing
+    # keeping it off the LAN. A rule here would undo that.
+    - name: Read the ufw rules
+      ansible.builtin.command: ufw status
+      become: true
+      register: vrf_vla_ufw
+      changed_when: false
+      tags: [vla, firewall]
+
+    - name: The VLA port is not open to the LAN
+      ansible.builtin.assert:
+        that:
+          - not (vrf_vla_ufw.stdout is search('\\b' ~ vla_port ~ '\\b'))
+        fail_msg: >-
+          ufw has a rule for {{ vla_port }}. The VLA server's only client is
+          the station on this box. Rules: {{ vrf_vla_ufw.stdout }}
+      tags: [vla, firewall]
+
+    # The overnight check excludes this unit's CUDA context by cgroup, so the
+    # box can still power off with the server resident. The dry run's gpu
+    # line is where that shows -- it must name every exclusion that is
+    # actually running and holding a context.
+    - name: Run the idle check's dry run
+      ansible.builtin.command: /usr/local/sbin/lab-idle-shutdown --dry-run
+      become: true
+      register: vrf_vla_idle
+      changed_when: false
+      tags: [vla]
+
+    - name: Read which excluded units are running
+      ansible.builtin.command: systemctl is-active {{ item }}
+      register: vrf_vla_excluded
+      changed_when: false
+      failed_when: false
+      loop: "{{ power_gpu_exclude_units }}"
+      loop_control:
+        label: "{{ item }}"
+      tags: [vla]
+
+    - name: Record the running exclusions
+      ansible.builtin.set_fact:
+        vrf_vla_running_exclusions: >-
+          {{ vrf_vla_excluded.results
+             | selectattr('stdout', 'eq', 'active')
+             | map(attribute='item') | list }}
+      tags: [vla]
+
+    - name: The idle check's gpu line names every running exclusion
+      ansible.builtin.assert:
+        that:
+          - vrf_vla_gpu_line is search(item | regex_escape)
+        fail_msg: >-
+          The idle check's gpu line does not name {{ item }}, so its CUDA
+          context would veto tonight's shutdown:
+          {{ vrf_vla_gpu_line | default('(no gpu line)') }}
+        quiet: true
+      vars:
+        vrf_vla_gpu_line: >-
+          {{ vrf_vla_idle.stdout_lines
+             | select('search', 'gpu compute processes') | list | first | default('') }}
+      loop: "{{ vrf_vla_running_exclusions }}"
+      loop_control:
+        label: "{{ item }}"
+      tags: [vla]
+
 # ansible-playbook exits 0 when a play matches no hosts. For a verification
 # playbook that is the worst possible default: a typo in the inventory or the
 # host pattern turns every assertion below into a silent pass. This play runs

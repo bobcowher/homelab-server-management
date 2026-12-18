@@ -1,0 +1,43 @@
+# Managed by Ansible. See roles/vla/tasks/main.yml.
+[Unit]
+Description=marty-v1 VLA policy server for the station's RUN tab
+Documentation=https://github.com/bobcowher/marty-v1
+# The station finds this over loopback, and the first start rebuilds the
+# backbone from the hub, so both want the network up first.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ vla_user }}
+# ml reads the tree, owned robertcowher:ml.
+Group=ml
+WorkingDirectory={{ vla_root }}/src
+Environment=PYTHONUNBUFFERED=1
+# The hub cache defaults to the service user's home, which ProtectHome
+# blocks; every start rebuilds the backbone through it. Inside the state
+# directory the 2 GB of weights survive restarts and redeploys.
+Environment=HF_HOME={{ vla_state_dir }}/huggingface
+
+# Every path flag is absolute, so no default can expand against the vla
+# user's invisible home. --state-file especially: its default lives under
+# ~/.config, and a failed state write leaves the server reporting "loading".
+ExecStart={{ vla_root }}/env/bin/python -m vla_server --vla-repo {{ vla_root }}/policy --checkpoint-dir {{ vla_root }}/checkpoints --state-file {{ vla_state_dir }}/server.json --gpu {{ vla_gpu }} --port {{ vla_port }}
+
+# The person at the RUN tab is driving a robot, not watching systemctl.
+Restart=always
+RestartSec=10
+
+# The server writes only checkpoints and its state. ProtectSystem=strict
+# makes everything else read-only, including its own code; StateDirectory
+# stays writable under it automatically.
+ProtectSystem=strict
+ReadWritePaths={{ vla_root }}/checkpoints
+StateDirectory=marty-vla
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+# NOT PrivateDevices: that hides /dev/nvidia*, and this needs the GPU.
+
+[Install]
+WantedBy=multi-user.target

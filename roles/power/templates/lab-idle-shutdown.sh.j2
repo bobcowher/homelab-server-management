@@ -24,7 +24,7 @@ set -uo pipefail
 
 IDLE_MINUTES={{ power_idle_window_minutes }}
 MIN_UPTIME_MINUTES={{ power_min_uptime_minutes }}
-GPU_EXCLUDE_UNIT="{{ power_gpu_exclude_unit | default('') }}"
+GPU_EXCLUDE_UNITS="{{ power_gpu_exclude_units | default([]) | join(' ') }}"
 BOBGPT_UNIT="{{ power_bobgpt_unit | default('') }}"
 MUMBLE_PORT="{{ power_mumble_port | default('') }}"
 STATION_PORT="{{ power_station_port | default('') }}"
@@ -268,16 +268,16 @@ fi
 # Catches CUDA work started outside beekeeper entirely -- a script run by hand
 # in tmux, a notebook -- which no API on this box would ever report.
 #
-# One unit may be excluded. bobgpt is a resident GPU service started by hand,
-# and a CUDA context lives for the LIFE OF THE PROCESS once initialised:
-# unloading the model frees VRAM, but the process keeps a context and stays
-# listed here. Counting it would veto every overnight shutdown for as long as
-# the service was left running.
+# Some units are excluded. bobgpt and the marty VLA server are resident GPU
+# services, and a CUDA context lives for the LIFE OF THE PROCESS once
+# initialised: unloading the model frees VRAM, but the process keeps a
+# context and stays listed here. Counting them would veto every overnight
+# shutdown for as long as the services were left running.
 #
-# Excluded by IDENTITY -- the pids in its cgroup -- and not by switching the
-# check off. Any other process holding a context still vetoes, which is the
-# whole reason this signal exists. An empty or unknown unit name excludes
-# nothing, so this is a no-op on a host where bobgpt was never installed.
+# Excluded by IDENTITY -- the pids in their cgroups -- and not by switching
+# the check off. Any other process holding a context still vetoes, which is
+# the whole reason this signal exists. An empty list, or a unit with no
+# cgroup, excludes nothing.
 #
 # The cgroup rather than MainPID: a server may fork workers, and every one of
 # them holds its own context.
@@ -285,16 +285,27 @@ not_excluded() {
     awk -v ex="$1" 'BEGIN{n=split(ex,a," "); for(i=1;i<=n;i++) e[a[i]]=1} $1 ~ /^[0-9]+$/ && !($1 in e)'
 }
 
-excluded_pids=""
-if [[ -n "$GPU_EXCLUDE_UNIT" ]]; then
-    cgroup_procs="/sys/fs/cgroup/system.slice/${GPU_EXCLUDE_UNIT}/cgroup.procs"
-    [[ -r "$cgroup_procs" ]] && excluded_pids=$(tr '\n' ' ' < "$cgroup_procs")
-fi
+# A variable, not a literal, so scripts/test_idle_checks.sh can point the
+# extracted copy at a fixture cgroup tree.
+CGROUP_ROOT="/sys/fs/cgroup/system.slice"
 
+# Pids of every process under the named units' cgroups, space-separated.
+# A unit that is not running has no cgroup and contributes nothing.
+unit_pids() {
+    local unit procs
+    for unit in "$@"; do
+        procs="$CGROUP_ROOT/$unit/cgroup.procs"
+        if [[ -r "$procs" ]]; then
+            tr '\n' ' ' < "$procs"
+        fi
+    done
+}
+
+excluded_pids=$(unit_pids ${GPU_EXCLUDE_UNITS})
 gpu_procs=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null \
     | tr -d ' ' | not_excluded "$excluded_pids" | grep -c .)
 if [[ -n "$excluded_pids" ]]; then
-    report "gpu compute processes" "${gpu_procs} (excluding ${GPU_EXCLUDE_UNIT})"
+    report "gpu compute processes" "${gpu_procs} (excluding ${GPU_EXCLUDE_UNITS})"
 else
     report "gpu compute processes" "${gpu_procs}"
 fi

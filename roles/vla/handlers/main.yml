@@ -1,0 +1,9 @@
+---
+# Only on a unit or bootstrap change. A restart reloads the policy from disk,
+# so the RUN tab loses the server for the length of a model load -- an apply
+# that changes the unit is not something to run mid-session.
+- name: Restart marty-vla
+  ansible.builtin.systemd_service:
+    name: marty-vla.service
+    state: restarted
+    daemon_reload: true

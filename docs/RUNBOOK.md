@@ -26,14 +26,15 @@ for convenience; if the two ever disagree, this one is right.
 6. [bobgpt](#bobgpt)
 7. [SonarQube](#sonarqube)
 8. [marty station](#marty-station)
-9. [Routine changes](#routine-changes)
-10. [Overnight power saving](#overnight-power-saving)
-11. [GPU power and heat](#gpu-power-and-heat)
-12. [Upgrades and holds](#upgrades-and-holds)
-13. [When it breaks](#when-it-breaks)
-14. [Sensors and memory faults](#sensors-and-memory-faults)
-15. [Handle with care](#handle-with-care)
-16. [Known gaps](#known-gaps)
+9. [marty VLA server](#marty-vla-server)
+10. [Routine changes](#routine-changes)
+11. [Overnight power saving](#overnight-power-saving)
+12. [GPU power and heat](#gpu-power-and-heat)
+13. [Upgrades and holds](#upgrades-and-holds)
+14. [When it breaks](#when-it-breaks)
+15. [Sensors and memory faults](#sensors-and-memory-faults)
+16. [Handle with care](#handle-with-care)
+17. [Known gaps](#known-gaps)
 
 ---
 
@@ -66,7 +67,7 @@ ansible-playbook -i inventory/hosts.yml hosts/lab/main.yml   --tags webstack
 ansible-playbook -i inventory/hosts.yml hosts/lab/verify.yml --tags webstack
 ```
 
-Tags: `base users diagnostics storage nvidia docker firewall conda tools llama_swap webstack beekeeper bobgpt sonarqube mumble station power backup`
+Tags: `base users diagnostics storage nvidia docker firewall conda tools llama_swap webstack beekeeper bobgpt sonarqube mumble station vla power backup`
 
 ### Syntax check, no host needed
 
@@ -111,6 +112,7 @@ Only native services and Caddy are reachable from the LAN, each by its own ufw r
 | bobgpt | **LAN** `:8100` | `http://lab.local:8100/` | `bobgpt.service` (not at boot) |
 | SonarQube | **LAN** `:9000` | `http://lab.local:9000/` | `sonarqube.service` |
 | marty station | **LAN** `:8090` | `http://lab.local:8090/` | `marty-station.service` |
+| marty VLA server | `:5570`, all interfaces, **no ufw rule** | `127.0.0.1:5570` — the station's RUN tab only | `marty-vla.service` |
 | Mumble | **LAN** `:64738` tcp+udp | `lab.local:64738` | `mumble-server.service` |
 | Open WebUI | local `127.0.0.1:3000` | `http://lab.local:8000/` | `webstack` |
 | File Browser | local `127.0.0.1:8081` | `http://lab.local/files/` | `webstack` |
@@ -552,11 +554,11 @@ between services, not a blanket loosening.
 
 Two settings in `hosts/lab/vars.yml`, and they are a pair:
 
-- `power_gpu_exclude_unit: bobgpt.service` — a CUDA context lives for the life
-  of a process once initialised, so a running bobgpt would appear in
-  `nvidia-smi` forever and veto every shutdown. It is excluded **by cgroup**,
-  not by switching the GPU check off, so a hand-run training script still
-  vetoes.
+- `power_gpu_exclude_units: [bobgpt.service, marty-vla.service]` — a CUDA
+  context lives for the life of a process once initialised, so a running
+  bobgpt (or VLA server) would appear in `nvidia-smi` forever and veto every
+  shutdown. They are excluded **by cgroup**, not by switching the GPU check
+  off, so a hand-run training script still vetoes.
 - `power_bobgpt_unit: bobgpt.service` — a completion request in the last hour
   vetoes the shutdown, so the box cannot power off during a conversation.
 
@@ -816,6 +818,109 @@ other user deleting in it. `verify.yml` fails on a sticky directory, and
 An open station page holds an event stream connected, and the idle check
 counts that as use, the same way it counts a Mumble client. A browser tab left
 open on the station overnight therefore keeps lab up.
+
+---
+
+## marty VLA server
+
+The policy server behind the station's RUN tab, from
+**`github.com/bobcowher/marty-v1`** (`src/`) and
+**`github.com/bobcowher/marty-v1-vla`** (`policy/`). It holds the policy on
+the RTX 3060, answers the command inbox on `:5570`, remembers the model the
+RUN tab last picked, and copies each finished Beekeeper run's checkpoint into
+`/opt/marty-vla/checkpoints` for picking. Since 2026-12-14 it ran on lab by
+hand out of `~/marty-vla`; since the cutover it is `marty-vla.service`,
+enabled at boot, and comes back with the same model loaded.
+
+| | |
+|---|---|
+| Unit | `marty-vla.service`, enabled at boot, `Restart=always` |
+| Runs as | `vla` (UID 2005), group `ml` |
+| Trees | `/opt/marty-vla/{src,policy,env}`, owned `robertcowher:ml`; `checkpoints/` is `vla:ml` |
+| State | `/var/lib/marty-vla/server.json` (the pick) and the HF cache beside it |
+| Port | `:5570`, binds all interfaces, **no ufw rule** |
+
+Design and rationale: `docs/superpowers/specs/2026-12-16-marty-vla-service-design.md`.
+
+```bash
+systemctl status marty-vla
+journalctl -u marty-vla -n 100
+# the server's own view: state, model, loading, error
+cd /opt/marty-vla/src && /opt/marty-vla/env/bin/python -m vla_server.cli \
+  --lab 127.0.0.1:5570 status
+```
+
+Nothing on `:5570` answers HTTP, so it has no home-page tile — it is a row
+in the no-page table instead. It binds all interfaces, and ufw's default
+deny is what keeps it off the LAN: there is no rule for the port on
+purpose, and `verify.yml` asserts there is none. Its only client is the
+station on this box.
+
+### The cutover: two applies, arm idle for the second
+
+The role migrates the checkpoints, the 2 GB backbone and the RUN tab's pick
+out of `~/marty-vla`, but it never kills a process it does not own, so the
+move is two applies.
+
+The role clones `src/` and `policy/` only if they are missing, and never
+touches them again, so the branch matters only on the first apply. Pass
+`-e vla_branch=audio` there: the default, `v2`, is 14 commits behind what the
+hand-run server runs, and lacks `fetch.py`, STEPS PER PLAN and HOME ending a
+run. Once `audio` has merged into `v2`, switch the checkout by hand at the next
+deploy, and drop the flag.
+
+Both applies use only the tags this needs. `power` is one of them: without it
+the server's CUDA context would keep the box up every night.
+
+```bash
+ansible-playbook -i inventory/hosts.yml hosts/lab/main.yml --tags users,vla,power -e vla_branch=audio
+```
+
+The home-page row is separate: `--tags webstack`, whenever convenient.
+
+1. The first apply builds the tree and the environment and copies the
+   checkpoints and the backbone while the old server still runs — then it
+   finds `:5570` held by something other than `marty-vla.service` and fails
+   with a message saying to stop the hand-run server. That guard is the
+   point: without it the unit would crash-loop on the port.
+2. Stop the hand-run server, with the arm idle, and apply again. The role
+   copies any checkpoint that arrived in between, writes the pick — the old
+   server's final one — and enables and starts the unit.
+
+The station stays up throughout, and a fresh host with nothing on `:5570`
+goes through in one apply.
+
+`~/marty-vla` is retired once the RUN tab test passes. Before deleting it by
+hand, check that nothing still runs from its env (`pgrep -af marty-vla/env`;
+a probe process did on 2026-12-16). The masters of every run live in
+Beekeeper's project space, and the serving copies are re-fetchable.
+
+### Redeploying by hand
+
+Pull **both** trees, always. A `src/`-only pull would silently keep the old
+policy serving — the server reads the policy through `--vla-repo`, and
+nothing about updating `src/` touches it. The requirements come before the
+editable install, for the same reason as the bootstrap: they pin an older
+marty-gym that the editable install must replace.
+
+```bash
+ssh lab 'git -C /opt/marty-vla/src pull --ff-only \
+  && git -C /opt/marty-vla/policy pull --ff-only \
+  && /opt/marty-vla/env/bin/pip install -q -r /opt/marty-vla/policy/requirements.txt \
+  && /opt/marty-vla/env/bin/pip install -q -e /opt/marty-vla/src \
+  && sudo systemctl restart marty-vla'
+```
+
+Ansible clones both checkouts once and never updates them (`update: false`),
+so a pull or a branch switch is never reverted by a playbook run.
+
+### Overnight
+
+The server holds a CUDA context for its whole lifetime, exactly like
+bobgpt, so it is in `power_gpu_exclude_units` and excluded by cgroup: left
+running and idle, the box still powers off overnight, and any hand-run CUDA
+script still vetoes. The RUN tab keeps the box up the way it does today —
+the station page's port is already a keep-awake signal.
 
 ---
 

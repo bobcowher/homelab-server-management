@@ -390,6 +390,52 @@ else
     excl_case "a pid containing an excluded pid is not excluded" "567" 2 "5678" "1234"
     # nvidia-smi prints nothing when no process holds a context.
     excl_case "no gpu processes counts zero" "" 0
+
+    # The pid COLLECTION is now a list of units, not one: marty-vla sits
+    # next to bobgpt, and both units' pids must be dropped while a foreign
+    # pid still vetoes. Read from a fixture cgroup tree so no real service
+    # needs to be running, and extracted from the INSTALLED script so
+    # editing the script cannot leave this passing against a stale copy.
+    unit_pids_src=$(sed -n '/^unit_pids()/,/^}/p' "$REAL")
+    if [[ -z "$unit_pids_src" ]]; then
+        echo "FAIL  could not extract unit_pids from $REAL"
+        fail=$(( fail + 1 ))
+    else
+        cgroup_root="$WORK/cgroup"
+        mkdir -p "$cgroup_root/bobgpt.service" "$cgroup_root/marty-vla.service"
+        printf '4242\n' > "$cgroup_root/bobgpt.service/cgroup.procs"
+        printf '4343\n' > "$cgroup_root/marty-vla.service/cgroup.procs"
+
+        # Runs the extracted function with CGROUP_ROOT pointed at the
+        # fixture, exactly as the script itself would call it.
+        collect_pids() {
+            CGROUP_ROOT="$cgroup_root" \
+                bash -c "$unit_pids_src"$'\n''unit_pids "$@"' _ "$@"
+        }
+
+        # label, unit list, expected surviving count, pid fixtures
+        unit_pid_case() {
+            local label="$1" units="$2" want="$3"; shift 3
+            local got
+            got=$(printf '%s\n' "$@" \
+                | awk -v ex="$(collect_pids $units)" "$excl_prog" | grep -c .)
+            if [[ "$got" == "$want" ]]; then
+                echo "PASS  $label"
+                pass=$(( pass + 1 ))
+            else
+                echo "FAIL  $label -- expected $want, got $got"
+                fail=$(( fail + 1 ))
+            fi
+        }
+
+        unit_pid_case "pids of both excluded units are dropped" \
+            "bobgpt.service marty-vla.service" 0 "4242" "4343"
+        unit_pid_case "a pid outside both units still counts" \
+            "bobgpt.service marty-vla.service" 1 "4242" "4343" "9999"
+        # A unit that is not running has no cgroup directory at all.
+        unit_pid_case "a unit with no cgroup is harmless" \
+            "bobgpt.service marty-vla.service nosuch.service" 1 "4242" "4343" "9999"
+    fi
 fi
 
 echo
