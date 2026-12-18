@@ -738,7 +738,7 @@ sessions — and SonarQube was not among them.
 ## marty station
 
 The demo-recording station from **`github.com/bobcowher/marty-v1`**: the HUD
-and calibration page, the DATASET panel, the recorder, and (on `v2`) the RUN
+and calibration page, the DATASET panel, the recorder, and the RUN
 tab. It is a ZMQ client of the marty arm, which it finds as `marty.local`.
 The code and its dependencies are owned in that repository. This one owns the
 user, the first clone, the first environment build, the unit, the firewall
@@ -749,7 +749,7 @@ rule, and write access to the dataset. The split is the same as bobgpt's.
 | Page | `http://lab.local:8090/` |
 | Unit | `marty-station.service`, enabled at boot, `Restart=always` |
 | Runs as | `station` (UID 2004), groups `ml` and `input` |
-| Checkout | `/opt/marty-station/src`, owned by `robertcowher`, bootstrapped on `v2` |
+| Checkout | `/opt/marty-station/src`, owned by `robertcowher`, bootstrapped on `main` |
 | Environment | `/opt/marty-station/env`, a venv on the conda Python in `/opt/marty-station/python` |
 | Dataset | `/data/datasets/marty-v1`, **the master copy** since 2026-12-13 |
 
@@ -863,17 +863,13 @@ out of `~/marty-vla`, but it never kills a process it does not own, so the
 move is two applies.
 
 The role clones `src/` and `policy/` only if they are missing, and never
-touches them again, so the branch matters only on the first apply. Pass
-`-e vla_branch=audio` there: the default, `v2`, is 14 commits behind what the
-hand-run server runs, and lacks `fetch.py`, STEPS PER PLAN and HOME ending a
-run. Once `audio` has merged into `v2`, switch the checkout by hand at the next
-deploy, and drop the flag.
+touches them again. `vla_branch` (`main`) matters only on the first apply.
 
 Both applies use only the tags this needs. `power` is one of them: without it
 the server's CUDA context would keep the box up every night.
 
 ```bash
-ansible-playbook -i inventory/hosts.yml hosts/lab/main.yml --tags users,vla,power -e vla_branch=audio
+ansible-playbook -i inventory/hosts.yml hosts/lab/main.yml --tags users,vla,power
 ```
 
 The home-page row is separate: `--tags webstack`, whenever convenient.

@@ -755,9 +755,8 @@ station_root: /opt/marty-station
 station_repo: https://github.com/bobcowher/marty-v1.git
 
 # Bootstrap only -- the branch a fresh host starts on. Ansible clones once and
-# never updates, so a deploy that switches branches is not reverted. main has
-# no station; v2 is what marty itself runs (Robert's call, 2026-12-13).
-station_branch: v2
+# never updates, so a deploy that switches branches is not reverted.
+station_branch: main
 
 # The env the station runs in, a conda prefix inside station_root rather than
 # a named env under /opt/conda: it has to be writable by the deploy, and the
@@ -789,10 +788,9 @@ vla_root: /opt/marty-vla
 
 # The server code, the same repository the station uses. Bootstrap only, and
 # matched to what a fresh host should start on: Ansible clones once with
-# update: false, so a deploy that switches branches is never reverted. v2
-# outlives audio; audio carries the checkpoint feed until it merges.
+# update: false, so a deploy that switches branches is never reverted.
 vla_repo: https://github.com/bobcowher/marty-v1.git
-vla_branch: v2
+vla_branch: main
 
 # The policy repo, read-only to the server, used through --vla-repo.
 vla_policy_repo: https://github.com/bobcowher/marty-v1-vla.git

@@ -75,8 +75,8 @@ so nothing but the server itself ever reads those paths.
   `deploy_lab.sh` from the audio branch is marty-v1's housekeeping, whenever
   its owner gets to it; nothing here depends on it.
 - The box keeps its overnight shutdown.
-- `audio` is not a long-lived branch (Robert, 2026-12-17), so the bootstrap
-  does not name it; see the tree below.
+- The bootstrap branch is `main`. The marty-v1 branches were merged into it
+  after the cutover, which ran from `audio` (2026-12-17).
 
 ## My calls (Robert to check)
 
@@ -90,13 +90,8 @@ so nothing but the server itself ever reads those paths.
   verify asserts that. Station's reasoning, verbatim.
   - `src/` — marty-v1, cloned only if missing and then left alone: branch,
     commits and uncommitted work (Robert, 2026-12-17: an apply must be safe
-    under other agents' work). The branch setting therefore matters once. It
-    defaults to `v2`, like the station's, because `v2` outlives `audio`. But
-    as of 2026-12-17 the hand-run server runs `audio`, 14 commits ahead of
-    `v2`, including `fetch.py`, STEPS PER PLAN and HOME ending a run. So the
-    cutover's first apply passes `-e vla_branch=audio`. After `audio` merges,
-    whoever next deploys marty-v1 switches the checkout to `v2`. Until then, a
-    rebuilt lab needs the same flag.
+    under other agents' work). The branch setting (`main`) therefore matters
+    once.
   - `policy/` — marty-v1-vla, read-only to the server, used through
     `--vla-repo` (a `sys.path` insert in `__main__.py`).
   - `env/` — a venv on the shared conda `py312`, built with the policy
